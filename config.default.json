@@ -22,7 +22,10 @@
     ],
     "exempt": [
       "lines"
-    ]
+    ],
+    "budget": {
+      "max_ratio": null
+    }
   },
   "ignore": [
     "**/node_modules/**",
