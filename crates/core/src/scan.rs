@@ -123,7 +123,7 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
         collect_changed_files(changed, &roots, !options.paths.is_empty())?
     } else {
         let base_config = load_config(options.cwd, options.explicit_config)?.config;
-        collect_files(&roots, &match_base, &base_config)?
+        collect_files(&roots, &match_base, &base_config, &[])?
     };
     let mut result = ScanResult::default();
     if let Some(configs) = options.commit_configs {
@@ -246,10 +246,13 @@ fn collect_changed_files(
     Ok(files)
 }
 
+/// The files under `roots`, minus `ignore` matches. The walk does not enter
+/// a directory listed in `prune`.
 pub(crate) fn collect_files(
     roots: &[PathBuf],
     base: &Path,
     config: &Config,
+    prune: &[PathBuf],
 ) -> Result<Vec<ScanFile>> {
     let ignores = Config::matcher(&config.ignore)?;
     let mut files = Vec::new();
@@ -264,9 +267,11 @@ pub(crate) fn collect_files(
         if !root.exists() {
             anyhow::bail!("unreadable path {}", root.display());
         }
+        let pruned = prune.to_vec();
         let walker = WalkBuilder::new(root)
             .standard_filters(true)
             .hidden(false)
+            .filter_entry(move |entry| !pruned.iter().any(|dir| entry.path() == dir))
             .build();
         for entry in walker {
             let entry = entry.with_context(|| format!("cannot walk {}", root.display()))?;

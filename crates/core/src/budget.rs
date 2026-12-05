@@ -187,8 +187,8 @@ pub fn measure_budget(options: &BudgetOptions<'_>) -> Result<BudgetReport> {
     })
 }
 
-/// The size of the scope in the working tree. Files inside `submodules` are
-/// left out, as the base tree leaves them out.
+/// The size of the scope in the working tree. The walk does not enter
+/// `submodules`, as the base tree leaves them out.
 fn working_size(
     scope: &Path,
     classifier: &Classifier,
@@ -197,10 +197,7 @@ fn working_size(
 ) -> Result<BudgetSize> {
     let mut size = BudgetSize::default();
     let roots = [scope.to_path_buf()];
-    for file in collect_files(&roots, &classifier.match_base, config)? {
-        if submodules.iter().any(|dir| file.path.starts_with(dir)) {
-            continue;
-        }
+    for file in collect_files(&roots, &classifier.match_base, config, submodules)? {
         let Some(test) = classifier.classify(&file.path) else {
             continue;
         };
