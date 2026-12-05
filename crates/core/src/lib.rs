@@ -1,6 +1,7 @@
 #![deny(clippy::cognitive_complexity, clippy::too_many_lines)]
 
 pub mod baseline;
+pub mod budget;
 mod cognitive;
 pub mod config;
 pub mod diff;
@@ -10,9 +11,11 @@ mod metric;
 pub mod scan;
 
 pub use baseline::{MetricValues, Pairing, Status, pair_units};
+pub use budget::{BudgetOptions, BudgetReport, BudgetSize, BudgetStatus, measure_budget};
 pub use cognitive::Increment;
 pub use config::{
-    CommitConfigs, Config, ConfigResolution, HookConfig, Limits, load_config, load_config_at,
+    CommitConfigs, Config, ConfigResolution, HookConfig, Limits, TestBudget, load_config,
+    load_config_at,
 };
 pub use diff::{
     BaseBlob, BaseReads, ChangedFiles, DiffStatus, LineRange, Pathspec, Repository, base_blob,

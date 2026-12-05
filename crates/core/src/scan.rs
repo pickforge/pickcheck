@@ -74,8 +74,8 @@ pub struct ScanOptions<'a> {
     pub commit_configs: Option<&'a CommitConfigs>,
 }
 
-struct ScanFile {
-    path: PathBuf,
+pub(crate) struct ScanFile {
+    pub(crate) path: PathBuf,
     explicit: bool,
 }
 
@@ -123,7 +123,7 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
         collect_changed_files(changed, &roots, !options.paths.is_empty())?
     } else {
         let base_config = load_config(options.cwd, options.explicit_config)?.config;
-        collect_files(&roots, &match_base, &base_config)?
+        collect_files(&roots, &match_base, &base_config, &[])?
     };
     let mut result = ScanResult::default();
     if let Some(configs) = options.commit_configs {
@@ -192,7 +192,7 @@ fn scan_anchor(root: &Path) -> &Path {
     }
 }
 
-fn nearest_project_root(start: &Path) -> Option<PathBuf> {
+pub(crate) fn nearest_project_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .find(|directory| directory.join(".pickcheck.json").is_file())
@@ -246,7 +246,14 @@ fn collect_changed_files(
     Ok(files)
 }
 
-fn collect_files(roots: &[PathBuf], base: &Path, config: &Config) -> Result<Vec<ScanFile>> {
+/// The files under `roots`, minus `ignore` matches. The walk does not enter
+/// a directory listed in `prune`.
+pub(crate) fn collect_files(
+    roots: &[PathBuf],
+    base: &Path,
+    config: &Config,
+    prune: &[PathBuf],
+) -> Result<Vec<ScanFile>> {
     let ignores = Config::matcher(&config.ignore)?;
     let mut files = Vec::new();
     for root in roots {
@@ -260,9 +267,11 @@ fn collect_files(roots: &[PathBuf], base: &Path, config: &Config) -> Result<Vec<
         if !root.exists() {
             anyhow::bail!("unreadable path {}", root.display());
         }
+        let pruned = prune.to_vec();
         let walker = WalkBuilder::new(root)
             .standard_filters(true)
             .hidden(false)
+            .filter_entry(move |entry| !pruned.iter().any(|dir| entry.path() == dir))
             .build();
         for entry in walker {
             let entry = entry.with_context(|| format!("cannot walk {}", root.display()))?;
@@ -697,7 +706,7 @@ fn normalize(path: &Path) -> PathBuf {
     normalized
 }
 
-fn relative(base: &Path, path: &Path) -> PathBuf {
+pub(crate) fn relative(base: &Path, path: &Path) -> PathBuf {
     if let Ok(relative) = path.strip_prefix(base) {
         return relative.to_path_buf();
     }
