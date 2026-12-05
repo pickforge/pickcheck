@@ -74,8 +74,8 @@ pub struct ScanOptions<'a> {
     pub commit_configs: Option<&'a CommitConfigs>,
 }
 
-struct ScanFile {
-    path: PathBuf,
+pub(crate) struct ScanFile {
+    pub(crate) path: PathBuf,
     explicit: bool,
 }
 
@@ -192,7 +192,7 @@ fn scan_anchor(root: &Path) -> &Path {
     }
 }
 
-fn nearest_project_root(start: &Path) -> Option<PathBuf> {
+pub(crate) fn nearest_project_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .find(|directory| directory.join(".pickcheck.json").is_file())
@@ -246,7 +246,11 @@ fn collect_changed_files(
     Ok(files)
 }
 
-fn collect_files(roots: &[PathBuf], base: &Path, config: &Config) -> Result<Vec<ScanFile>> {
+pub(crate) fn collect_files(
+    roots: &[PathBuf],
+    base: &Path,
+    config: &Config,
+) -> Result<Vec<ScanFile>> {
     let ignores = Config::matcher(&config.ignore)?;
     let mut files = Vec::new();
     for root in roots {
@@ -697,7 +701,7 @@ fn normalize(path: &Path) -> PathBuf {
     normalized
 }
 
-fn relative(base: &Path, path: &Path) -> PathBuf {
+pub(crate) fn relative(base: &Path, path: &Path) -> PathBuf {
     if let Ok(relative) = path.strip_prefix(base) {
         return relative.to_path_buf();
     }

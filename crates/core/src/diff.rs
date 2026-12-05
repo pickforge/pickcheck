@@ -354,6 +354,38 @@ pub fn base_blob(repo_root: &Path, commit: &str, path: &Path) -> BaseBlob {
         .map_or(BaseBlob::Unreadable, BaseBlob::Content)
 }
 
+/// Whether the repository has a `HEAD` commit.
+pub(crate) fn has_head(repo_root: &Path) -> bool {
+    git_ok(repo_root, &["rev-parse", "--verify", "HEAD"])
+}
+
+/// The regular files at `commit` under `dir`, both relative to the
+/// repository root, from one `ls-tree`. Links and submodules are left out,
+/// as a directory walk leaves them out.
+pub(crate) fn tree_files(repo_root: &Path, commit: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut command = git_command(repo_root);
+    command
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-tree", "-r", "-z", commit, "--"]);
+    if !dir.as_os_str().is_empty() {
+        command.arg(slash_path(dir));
+    }
+    let output = command.output().context("failed to execute git ls-tree")?;
+    if !output.status.success() {
+        bail!(
+            "git ls-tree failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    Ok(listing
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(meta, _)| meta.starts_with("100644 ") || meta.starts_with("100755 "))
+        .map(|(_, path)| git_path(path))
+        .collect())
+}
+
 /// A path's content in the tree of a commit, read through links that stay
 /// inside the tree.
 #[derive(Debug, PartialEq, Eq)]
@@ -712,7 +744,7 @@ fn slash_path(path: &Path) -> String {
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
-fn merge_base(repo_root: &Path, base: &str) -> Result<String> {
+pub(crate) fn merge_base(repo_root: &Path, base: &str) -> Result<String> {
     // A leading dash would reach Git as an option instead of a revision.
     if base.is_empty() {
         bail!("--base needs a Git ref");
