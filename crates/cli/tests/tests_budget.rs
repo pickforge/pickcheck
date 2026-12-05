@@ -164,6 +164,13 @@ fn submodule_files_do_not_count_at_either_revision() {
     assert_eq!(report["test_lines"], 4);
     assert_eq!(report["base"]["source_lines"], 10);
     assert_eq!(report["base"]["test_lines"], 4);
+
+    // Files left in a deinitialized submodule do not count for a scope there.
+    git(root, &["submodule", "deinit", "-q", "-f", "vendor/dep"]);
+    write_lines(&root.join("vendor/dep/src/left.rs"), 7);
+    let inside = json(&run(root, &["--format", "json", "vendor/dep"]));
+    assert_eq!(inside["source_lines"], 0);
+    assert_eq!(inside["test_lines"], 0);
 }
 
 #[test]

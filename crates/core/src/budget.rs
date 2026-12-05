@@ -196,6 +196,11 @@ fn working_size(
     submodules: &[PathBuf],
 ) -> Result<BudgetSize> {
     let mut size = BudgetSize::default();
+    // A scope at or below a submodule path holds no file of this repository,
+    // whether the submodule is checked out or not.
+    if submodules.iter().any(|dir| scope.starts_with(dir)) {
+        return Ok(size);
+    }
     let roots = [scope.to_path_buf()];
     for file in collect_files(&roots, &classifier.match_base, config, submodules)? {
         let Some(test) = classifier.classify(&file.path) else {
