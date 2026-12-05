@@ -29,6 +29,11 @@ per-language allowlists and cross-file resolution that a single-file syntactic
 analyzer cannot provide honestly, so they stay out of scope even when the
 underlying problem is real.
 
+The test budget (`pickcheck tests`) is a size measure of the repository: test
+lines against source lines, held under a ceiling the repository sets. It is
+not a policy rule about APIs, and it does not judge whether a test is good,
+covers anything, or should exist.
+
 ## Metrics (per function)
 
 | Metric | Definition | Default limit |
@@ -518,6 +523,7 @@ Binary: `pickcheck`.
 ```
 pickcheck check [--changed] [--base <ref> [--fail-on <statuses>]] [--verbose|--summary] [--format text|json] [--config <path>] [paths…]
 pickcheck explain <file>[:<line>] [--function <name>] [--format text|json] [--config <path>]
+pickcheck tests [--base <ref> [--fail-on <statuses>]] [--format text|json] [--config <path>] [path]
 pickcheck hook claude
 pickcheck hook codex
 pickcheck hook cursor
@@ -876,6 +882,99 @@ reports `UNVERIFIED`. For such a file it writes one line to stderr,
 `, left out <name> at line <line>` for each unit left out, and exits 0. The
 reason is the one `check` gives: syntax nesting too deep to measure, or a
 Svelte script block that could not be parsed.
+
+### `tests`
+
+`tests` measures the test budget of one directory: how many test lines it
+holds per source line. It holds the ceiling `tests.budget.max_ratio` when the
+config sets one and only reports otherwise.
+
+Scope and config:
+
+- `path` names one directory. The default is the Git repository root of the
+  cwd, or the cwd outside Git. A path that is not a directory exits 2.
+- Files are found as `check <dir>` finds them: the walk honors `.gitignore`
+  and config `ignore`. Only files whose extension has a grammar count (see
+  Languages). Other files are neither counted nor reported.
+- One config applies to the whole scope: built-in defaults, user config, then
+  the nearest `.pickcheck.json` from the scope directory up, or `--config`.
+- `ignore` and `tests.patterns` match paths relative to the Git repository
+  root of the scope, or outside Git to the nearest directory with a
+  `.pickcheck.json`, else the scope.
+
+Measure:
+
+- A line counts when it has at least one non-whitespace character. Comments
+  count. A file that is not UTF-8 is decoded lossily. A file that cannot be
+  read exits 2.
+- `test_lines` is the counted lines of files that match `tests.patterns`, and
+  `source_lines` of the other counted files.
+- `ratio = test_lines / source_lines`. Without source lines the ratio is
+  undefined: `null` in JSON and `n/a` in text.
+- The scope is above the ceiling when `test_lines > max_ratio * source_lines`.
+  Equal is not above. Without source lines, any test line is above.
+- The measure is by file. Rust unit tests inside a source file
+  (`#[cfg(test)] mod tests`) and doctests count as source lines.
+
+With `--base <ref>`, the scope is also measured at the merge base of `<ref>`
+and `HEAD`, which is resolved as in `check --base`, with the same errors: a
+ref that names no commit, no merge base, or no repository with `HEAD` exits 2.
+The base side reads the regular files that the merge-base tree holds inside
+the scope with one `git ls-tree` and one `git cat-file --batch`. Links and
+submodules are left out. It uses the current config, so the same `ignore`,
+patterns, and grammars apply at both revisions. A tracked file that
+`.gitignore` covers counts at the base but not in the working tree. The
+current side is always the working tree.
+
+Status, decided only when a ceiling is set:
+
+- `ok`: at or below the ceiling, or no ceiling.
+- `over`: above the ceiling, without `--base`.
+- `new`: above the ceiling, and the base is at or below it.
+- `worsened`: the base is above too, and the current ratio is higher.
+- `improved`: the base is above too, and the current ratio is lower.
+- `unchanged`: the base is above too, with an equal ratio.
+
+Ratios compare exactly, as fractions, so 8/10 and 16/20 are `unchanged`.
+`--fail-on` takes a comma-separated subset of `new`, `worsened`, `improved`,
+and `unchanged`, default all four. Unknown or empty values, or `--fail-on`
+without `--base`, exit 2. `over` always fails.
+
+Text output prints one status line and the counts. The status line reads
+`PASS` for `ok`, `FAIL` for a status that fails, and `WARN` for a status
+above the ceiling outside the fail set. Ratios have three decimals. With
+`--base`, the status line ends with the status, plus `from <base ratio>` when
+the ratio differs, and the counts show line deltas against the base:
+
+```
+FAIL tests .  ratio 0.900 > 0.500  worsened from 0.800
+source 10 lines, 1 files  +0 lines
+tests 9 lines, 1 files  +1 lines
+base source 10 lines, tests 8 lines, ratio 0.800
+```
+
+Without a ceiling the status line reads `PASS tests .  ratio 0.782, no max_ratio`.
+
+Output `json`; `scope` is relative to the cwd (`.` for the cwd itself),
+`ratio` is unrounded, and `base` is `null` without `--base`:
+
+```json
+{
+  "version": "0.4.0",
+  "scope": ".",
+  "source_lines": 10,
+  "test_lines": 9,
+  "source_files": 1,
+  "test_files": 1,
+  "ratio": 0.9,
+  "max_ratio": 0.5,
+  "status": "worsened",
+  "base": {"source_lines": 10, "test_lines": 8, "ratio": 0.8}
+}
+```
+
+Exit codes: `0` when no status fails, also always without a ceiling; `1` for
+`over` or a status in the fail set; `2` for a usage or runtime error.
 
 ### `hook claude`
 
@@ -1242,7 +1341,8 @@ Resolution, later wins, shallow merge per top-level key:
     "patterns": ["**/*.test.*", "**/*.spec.*", "**/*_test.go", "**/test_*.py",
                  "**/*_test.py", "**/*_test.dart", "**/test/**", "**/tests/**",
                  "**/__tests__/**"],
-    "exempt": ["lines"]
+    "exempt": ["lines"],
+    "budget": { "max_ratio": null }
   },
   "ignore": ["**/node_modules/**", "**/dist/**", "**/build/**", "**/target/**",
              "**/.svelte-kit/**", "**/*.g.dart", "**/*.freezed.dart",
@@ -1255,6 +1355,11 @@ Resolution, later wins, shallow merge per top-level key:
 `tests.patterns` and `ignore` globs match paths relative to the Git repository
 root (or to the common scan root outside Git), never to the process cwd.
 `tests.exempt` accepts only `lines`; `hook.max_blocks` is clamped to at least 1.
+`tests.budget.max_ratio` is `null` (report only) or a number of at least 0
+(see `tests`); any other value or an unknown key in `tests.budget` exits 2
+naming the key and the config file. The merge is one level deep, so a layer
+that sets only `tests.budget` keeps the `tests.patterns` and `tests.exempt` of
+the layers below, and `tests.budget` itself is replaced as a whole.
 `hook.fail_on` accepts a non-empty list of `new`, `worsened`, `unmatched`,
 `improved`, and `unchanged` (see Hook sessions).
 A repo config is trusted like any repo file. Under `--changed`, when the diff

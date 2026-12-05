@@ -59,6 +59,7 @@ pickcheck check --base origin/main              # everything since the branch fo
 pickcheck check --base origin/main --fail-on new,worsened,unmatched  # fail only on new or worse debt
 pickcheck check --format json .                 # machine-readable report
 pickcheck explain src/auth.ts:42                # where one function's cognitive score comes from
+pickcheck tests --base origin/main              # test lines per source line, against the merge base
 pickcheck doctor --coverage                     # config chain, grammars, unclassified syntax
 ```
 
@@ -90,12 +91,25 @@ default (`hook.fail_on`). Field mappings and limitations are in
   <img src="docs/assets/branding/pickcheck-stop-hook-mock.svg" alt="PICKCHECK · STOP HOOK — a changed function over the complexity limit blocks the agent's Stop" width="900">
 </p>
 
+### Test budget
+
+Coding agents add tests faster than code. `pickcheck tests` counts the
+non-blank lines of test files (`tests.patterns`) and of the other supported
+source files, and reports the ratio. Set a ceiling in `.pickcheck.json` with
+`"tests": {"budget": {"max_ratio": 1.5}}`; the command then exits 1 when test
+lines exceed 1.5 per source line. With `--base <ref>` it also measures the
+merge base and reports `new`, `worsened`, `improved`, or `unchanged`, and
+`--fail-on` picks which of them fail, as in `check`. The measure is by file,
+so Rust unit tests inside a source file count as source. It measures size
+only and does not judge whether a test is good.
+
 ## CLI reference
 
 | Command | Does |
 |---|---|
 | `pickcheck check [paths]` | Measures functions in files and directories. `--changed` and `--base <ref>` limit it to a Git diff. |
 | `pickcheck explain <file>[:<line>]` | Shows which lines add to one function's cognitive score. |
+| `pickcheck tests [path]` | Counts test lines against source lines and holds the `tests.budget.max_ratio` ceiling. |
 | `pickcheck hook claude\|codex\|cursor\|grok` | Runs as a native hook for that harness and reads the event from stdin. |
 | `pickcheck init` | Writes the current effective config to `.pickcheck.json` in the working directory and refuses to overwrite one. |
 | `pickcheck doctor` | Prints the config chain and loaded grammars; `--coverage` lists syntax with no rule. |
