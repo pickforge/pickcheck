@@ -64,6 +64,7 @@ impl Limits {
 pub struct TestsConfig {
     pub patterns: Vec<String>,
     pub exempt: Vec<String>,
+    #[serde(default)]
     pub budget: TestBudget,
 }
 

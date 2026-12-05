@@ -125,6 +125,48 @@ fn ceiling_fails_only_strictly_above() {
 }
 
 #[test]
+fn a_ratio_equal_to_a_decimal_ceiling_passes() {
+    // 0.29 * 100.0 is below 29 in floating point, so a product comparison
+    // would report this scope as above its own ratio.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_lines(&root.join("src/lib.rs"), 100);
+    write_lines(&root.join("tests/lib.rs"), 29);
+    write_budget(root, "0.29");
+    assert_eq!(run(root, &[]).status.code(), Some(0));
+
+    write_lines(&root.join("tests/lib.rs"), 30);
+    assert_eq!(run(root, &[]).status.code(), Some(1));
+}
+
+#[test]
+fn submodule_files_do_not_count_at_either_revision() {
+    let outer = tempfile::tempdir().unwrap();
+    let inner = tempfile::tempdir().unwrap();
+    repo_with_base(inner.path(), 50, 50);
+    let root = outer.path();
+    repo_with_base(root, 10, 4);
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            inner.path().to_str().unwrap(),
+            "vendor/dep",
+        ],
+    );
+    git(root, &["commit", "-qm", "add submodule"]);
+    let report = json(&run(root, &["--base", "HEAD", "--format", "json"]));
+    assert_eq!(report["source_lines"], 10);
+    assert_eq!(report["test_lines"], 4);
+    assert_eq!(report["base"]["source_lines"], 10);
+    assert_eq!(report["base"]["test_lines"], 4);
+}
+
+#[test]
 fn zero_source_lines_have_no_ratio() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

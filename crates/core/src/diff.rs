@@ -359,6 +359,27 @@ pub(crate) fn has_head(repo_root: &Path) -> bool {
     git_ok(repo_root, &["rev-parse", "--verify", "HEAD"])
 }
 
+/// The absolute directories of the submodules in the index.
+pub(crate) fn gitlinks(repo_root: &Path) -> Result<Vec<PathBuf>> {
+    let output = git_command(repo_root)
+        .args(["ls-files", "--stage", "-z"])
+        .output()
+        .context("failed to execute git ls-files")?;
+    if !output.status.success() {
+        bail!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    Ok(listing
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(meta, _)| meta.starts_with("160000 "))
+        .map(|(_, path)| repo_root.join(git_path(path)))
+        .collect())
+}
+
 /// The regular files at `commit` under `dir`, both relative to the
 /// repository root, from one `ls-tree`. Links and submodules are left out,
 /// as a directory walk leaves them out.
@@ -368,7 +389,9 @@ pub(crate) fn tree_files(repo_root: &Path, commit: &str, dir: &Path) -> Result<V
         .env("GIT_LITERAL_PATHSPECS", "1")
         .args(["ls-tree", "-r", "-z", commit, "--"]);
     if !dir.as_os_str().is_empty() {
-        command.arg(slash_path(dir));
+        // The trailing slash matches only descendants, never a file that had
+        // the directory's name at this commit.
+        command.arg(format!("{}/", slash_path(dir)));
     }
     let output = command.output().context("failed to execute git ls-tree")?;
     if !output.status.success() {

@@ -9,7 +9,9 @@ use serde::Serialize;
 
 use crate::{
     Config, Language,
-    diff::{TreeFile, files_at, has_head, merge_base, physical, repository_root, tree_files},
+    diff::{
+        TreeFile, files_at, gitlinks, has_head, merge_base, physical, repository_root, tree_files,
+    },
     load_config,
     scan::{collect_files, nearest_project_root, relative, resolve_path},
 };
@@ -29,10 +31,15 @@ impl BudgetSize {
         (self.source_lines > 0).then(|| self.test_lines as f64 / self.source_lines as f64)
     }
 
-    /// Whether the test lines are strictly above `max_ratio` per source line.
-    /// Without source lines, any test line is above.
+    /// Whether the ratio is strictly above `max_ratio`. Without source lines,
+    /// any test line is above. The division is compared, not the product: a
+    /// ratio that equals a decimal ceiling such as 29/100 against 0.29 gives
+    /// the same float as the ceiling, while `0.29 * 100.0` is below 29.
     pub fn above(&self, max_ratio: f64) -> bool {
-        self.test_lines as f64 > max_ratio * self.source_lines as f64
+        match self.ratio() {
+            Some(ratio) => ratio > max_ratio,
+            None => self.test_lines > 0,
+        }
     }
 
     /// Compares the exact ratios, where test lines without source lines are
@@ -156,7 +163,11 @@ pub fn measure_budget(options: &BudgetOptions<'_>) -> Result<BudgetReport> {
         ignore: Config::matcher(&config.ignore)?,
         tests: Config::matcher(&config.tests.patterns)?,
     };
-    let current = working_size(&scope, &classifier, &config)?;
+    let submodules = match &repo_root {
+        Some(root) => gitlinks(root)?,
+        None => Vec::new(),
+    };
+    let current = working_size(&scope, &classifier, &config, &submodules)?;
     let base = match options.base {
         Some(base) => Some(base_size(repo_root.as_deref(), &scope, base, &classifier)?),
         None => None,
@@ -176,10 +187,20 @@ pub fn measure_budget(options: &BudgetOptions<'_>) -> Result<BudgetReport> {
     })
 }
 
-fn working_size(scope: &Path, classifier: &Classifier, config: &Config) -> Result<BudgetSize> {
+/// The size of the scope in the working tree. Files inside `submodules` are
+/// left out, as the base tree leaves them out.
+fn working_size(
+    scope: &Path,
+    classifier: &Classifier,
+    config: &Config,
+    submodules: &[PathBuf],
+) -> Result<BudgetSize> {
     let mut size = BudgetSize::default();
     let roots = [scope.to_path_buf()];
     for file in collect_files(&roots, &classifier.match_base, config)? {
+        if submodules.iter().any(|dir| file.path.starts_with(dir)) {
+            continue;
+        }
         let Some(test) = classifier.classify(&file.path) else {
             continue;
         };

@@ -895,9 +895,13 @@ Scope and config:
   cwd, or the cwd outside Git. A path that is not a directory exits 2.
 - Files are found as `check <dir>` finds them: the walk honors `.gitignore`
   and config `ignore`. Only files whose extension has a grammar count (see
-  Languages). Other files are neither counted nor reported.
+  Languages). Other files are neither counted nor reported. Files inside a
+  submodule are left out, at both revisions.
 - One config applies to the whole scope: built-in defaults, user config, then
   the nearest `.pickcheck.json` from the scope directory up, or `--config`.
+  A `.pickcheck.json` deeper in the scope is not read, so its `ignore` and
+  patterns do not apply; run the command on that directory to measure it
+  with its own config.
 - `ignore` and `tests.patterns` match paths relative to the Git repository
   root of the scope, or outside Git to the nearest directory with a
   `.pickcheck.json`, else the scope.
@@ -911,8 +915,9 @@ Measure:
   `source_lines` of the other counted files.
 - `ratio = test_lines / source_lines`. Without source lines the ratio is
   undefined: `null` in JSON and `n/a` in text.
-- The scope is above the ceiling when `test_lines > max_ratio * source_lines`.
-  Equal is not above. Without source lines, any test line is above.
+- The scope is above the ceiling when `ratio > max_ratio`. Equal is not
+  above: 29 test lines for 100 source lines pass a ceiling of 0.29. Without
+  source lines, any test line is above.
 - The measure is by file. Rust unit tests inside a source file
   (`#[cfg(test)] mod tests`) and doctests count as source lines.
 
@@ -943,8 +948,9 @@ without `--base`, exit 2. `over` always fails.
 Text output prints one status line and the counts. The status line reads
 `PASS` for `ok`, `FAIL` for a status that fails, and `WARN` for a status
 above the ceiling outside the fail set. Ratios have three decimals. With
-`--base`, the status line ends with the status, plus `from <base ratio>` when
-the ratio differs, and the counts show line deltas against the base:
+`--base`, a status line above the ceiling ends with the status, plus
+`from <base ratio>` when the ratio differs, and the counts show line deltas
+against the base:
 
 ```
 FAIL tests .  ratio 0.900 > 0.500  worsened from 0.800
