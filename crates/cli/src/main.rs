@@ -1,5 +1,6 @@
 #![deny(clippy::cognitive_complexity, clippy::too_many_lines)]
 
+mod budget;
 mod explain;
 mod hooks;
 mod report;
@@ -56,6 +57,18 @@ enum Command {
         format: Format,
         #[arg(long)]
         config: Option<PathBuf>,
+    },
+    /// Measure test lines against source lines.
+    Tests {
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+        #[arg(long, value_name = "STATUSES", requires = "base")]
+        fail_on: Option<String>,
+        #[arg(long, value_enum, default_value = "text")]
+        format: Format,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        path: Option<PathBuf>,
     },
     Hook {
         #[command(subcommand)]
@@ -168,6 +181,19 @@ fn run(cli: Cli) -> Result<u8> {
             format,
             config,
         } => explain::run(&target, function.as_deref(), format, config.as_deref()),
+        Command::Tests {
+            base,
+            fail_on,
+            format,
+            config,
+            path,
+        } => budget::run(
+            path.as_deref(),
+            base.as_deref(),
+            fail_on.as_deref(),
+            format,
+            config.as_deref(),
+        ),
         Command::Hook { harness } => hooks::run(match harness {
             Harness::Claude => hooks::Harness::Claude,
             Harness::Codex => hooks::Harness::Codex,

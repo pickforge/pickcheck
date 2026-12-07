@@ -59,11 +59,22 @@ impl Limits {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TestsConfig {
     pub patterns: Vec<String>,
     pub exempt: Vec<String>,
+    #[serde(default)]
+    pub budget: TestBudget,
+}
+
+/// The ceiling of `pickcheck tests`: at most `max_ratio` test lines per
+/// source line. `None` only reports.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TestBudget {
+    #[serde(default)]
+    pub max_ratio: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -152,7 +163,7 @@ pub struct LanguageConfig {
     pub limits: Option<LimitOverrides>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub limits: Limits,
@@ -390,9 +401,7 @@ fn validate_keys(value: &Value, path: &Path) -> Result<()> {
     )?;
     let limits = nested_keys(object, "", "limits", &Metric::ALL.map(Metric::name), path)?;
     section_values::<Option<usize>>(limits, "limits", LIMIT, path)?;
-    let tests = nested_keys(object, "", "tests", &["patterns", "exempt"], path)?;
-    section_values::<Vec<String>>(tests, "tests", LIST, path)?;
-    validate_test_exempt(object, path)?;
+    validate_tests(object, path)?;
     let hook = nested_keys(object, "", "hook", &["max_blocks", "fail_on"], path)?;
     validate_hook(hook, path)?;
     if let Some(ignore) = object.get("ignore") {
@@ -460,6 +469,29 @@ fn validate_hook(hook: Option<&Map<String, Value>>, path: &Path) -> Result<()> {
         && !Vec::<Status>::deserialize(value).is_ok_and(|statuses| !statuses.is_empty())
     {
         bail!("`hook.fail_on` in {} must be {STATUSES}", path.display());
+    }
+    Ok(())
+}
+
+fn validate_tests(root: &Map<String, Value>, path: &Path) -> Result<()> {
+    let Some(tests) = nested_keys(root, "", "tests", &["patterns", "exempt", "budget"], path)?
+    else {
+        return Ok(());
+    };
+    for key in ["patterns", "exempt"] {
+        if let Some(value) = tests.get(key) {
+            value_type::<Vec<String>>(value, &format!("tests.{key}"), LIST, path)?;
+        }
+    }
+    validate_test_exempt(root, path)?;
+    let budget = nested_keys(tests, "tests", "budget", &["max_ratio"], path)?;
+    if let Some(value) = budget.and_then(|budget| budget.get("max_ratio"))
+        && !(value.is_null() || value.as_f64().is_some_and(|ratio| ratio >= 0.0))
+    {
+        bail!(
+            "`tests.budget.max_ratio` in {} must be a non-negative number or null",
+            path.display()
+        );
     }
     Ok(())
 }
