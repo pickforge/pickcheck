@@ -5,6 +5,7 @@ mod explain;
 mod hooks;
 mod report;
 mod session;
+mod update;
 
 use std::{
     env, fs,
@@ -79,6 +80,27 @@ enum Command {
         #[arg(long)]
         coverage: bool,
     },
+    /// Install the latest release. PickCheck never updates without this command.
+    Update {
+        /// Only report whether a newer release exists.
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+impl Command {
+    /// Whether the daily look for a newer release runs after this command,
+    /// and whether its notice may go to stderr. Hooks stay offline, JSON
+    /// output gets no extra line, and `doctor` only reports the saved state.
+    fn update_notice(&self) -> Option<bool> {
+        match self {
+            Command::Check { format, .. }
+            | Command::Explain { format, .. }
+            | Command::Tests { format, .. } => Some(*format == Format::Text),
+            Command::Init => Some(true),
+            Command::Hook { .. } | Command::Doctor { .. } | Command::Update { .. } => None,
+        }
+    }
 }
 
 /// What `check` measured: explicit paths, the diff against `HEAD`, or the
@@ -140,11 +162,17 @@ enum Harness {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let notice = cli.command.update_notice();
     let outcome = on_measurement_stack(|| run(cli))
         .context("cannot start the measurement thread")
         .and_then(|outcome| outcome);
     match outcome {
-        Ok(code) => ExitCode::from(code),
+        Ok(code) => {
+            if let Some(show) = notice {
+                update::after_command(show);
+            }
+            ExitCode::from(code)
+        }
         Err(error) => {
             eprintln!("error: {error:#}");
             ExitCode::from(2)
@@ -202,6 +230,7 @@ fn run(cli: Cli) -> Result<u8> {
         }),
         Command::Init => init(),
         Command::Doctor { coverage } => doctor(coverage),
+        Command::Update { check } => update::command(check),
     }
 }
 
@@ -371,6 +400,7 @@ fn doctor(coverage: bool) -> Result<u8> {
         serde_json::to_string(&resolved.config)?
     );
     println!("state directory: {}", hooks::state_dir()?.display());
+    println!("update: {}", update::doctor_line());
     for grammar in grammar_inventory() {
         println!(
             "{}: {} {}",

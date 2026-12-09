@@ -41,6 +41,9 @@ with `--print`.
 The npm package requires Node.js 22 or newer. It downloads the matching binary,
 verifies its SHA-256 checksum, and installs the selected hooks or plugins.
 
+To update, run `pickcheck update`. PickCheck tells you at most once a day that
+a newer release exists, and it never installs one on its own.
+
 To install only the binary, download the archive for your platform from
 [GitHub Releases](https://github.com/pickforge/pickcheck/releases), verify
 its checksum, and place `pickcheck` on `PATH`. To build from source:
@@ -113,6 +116,7 @@ only and does not judge whether a test is good.
 | `pickcheck hook claude\|codex\|cursor\|grok` | Runs as a native hook for that harness and reads the event from stdin. |
 | `pickcheck init` | Writes the current effective config to `.pickcheck.json` in the working directory and refuses to overwrite one. |
 | `pickcheck doctor` | Prints the config chain and loaded grammars; `--coverage` lists syntax with no rule. |
+| `pickcheck update` | Installs the latest release after it checks its signature; `--check` only reports. PickCheck never updates without this command. |
 | `pickcheck-install` | Installs hooks or plugins for the chosen harnesses; comes with the npm package. |
 
 ## Metrics
@@ -186,6 +190,11 @@ values win. Defaults and language overrides are documented in
 
 - Complexity checks run locally and do not need an external analysis service.
 - The npm installer downloads the release binary from GitHub and verifies its checksum.
+- A release binary asks GitHub at most once a day whether a newer release exists.
+  GitHub sees your IP address and a `pickcheck/<version>` user agent, and nothing
+  about your code. Hooks and CI never ask. Set `PICKCHECK_NO_UPDATE_CHECK=1` to stop it.
+- `pickcheck update` installs a release only when its manifest has a valid
+  signature from the key built into PickCheck, and keeps the old binary as `pickcheck.prev`.
 - Nothing is written into the checked repository, except by `init`.
 - Hook loop counters and session state live in `~/.pickforge/pickcheck/`.
 - Git runs with external diff, textconv, fsmonitor, and hooks disabled.
@@ -196,7 +205,7 @@ values win. Defaults and language overrides are documented in
 cargo test --workspace --locked --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -- check crates
-cargo llvm-cov --workspace --locked --fail-under-lines 96
+cargo llvm-cov --workspace --locked --fail-under-lines 97
 ```
 
 ## License

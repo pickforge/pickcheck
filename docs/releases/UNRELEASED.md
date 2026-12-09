@@ -4,7 +4,9 @@
 
 ## Changes
 
-- <One line per user-visible change, with its issue or PR number.>
+- `pickcheck update` installs the latest release after it checks the signed manifest, and keeps the old binary as `pickcheck.prev`. `pickcheck update --check` only reports (#84).
+- A release binary tells you at most once a day that a newer release exists. It never installs one on its own. Hooks and CI stay offline, and `PICKCHECK_NO_UPDATE_CHECK=1` stops the check (#84).
+- Releases now carry `update.json` and its minisign signature (#84).
 
 ## Validation
 
@@ -12,4 +14,5 @@
 
 ## Known limits
 
-- <What this release does not do, and what is not proven yet.>
+- `pickcheck update` needs the system `curl` and `tar`. It is not proven on a real Windows or macOS machine; the tests there cover the unpack and replace steps (#84).
+- 0.5.0 and older do not have the command. Install this release once by hand or through npm.
