@@ -244,7 +244,7 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("pickcheck");
         script(&binary, "echo 'pickcheck 0.5.0'");
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o4750)).unwrap();
         let server = Server::new().with(&archive_url(), ARCHIVE);
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
         let lock = tempfile::tempdir().unwrap();
@@ -259,10 +259,10 @@ mod unix {
                 previous: previous.clone(),
             }
         );
-        // The new binary keeps the mode of the old one, which has the same
-        // owner and group here.
+        // The new binary keeps the permission bits of the old one, which has
+        // the same owner and group here, and not its setuid bit.
         let mode = fs::metadata(&binary).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o750);
+        assert_eq!(mode & 0o7777, 0o750);
         let run = |path: &Path| {
             let output = Command::new(path).output().unwrap();
             String::from_utf8(output.stdout).unwrap()
