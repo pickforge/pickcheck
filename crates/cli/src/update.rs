@@ -12,7 +12,8 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -30,8 +31,9 @@ const PUBLIC_KEY: &str = "RWRnkKBrTv0B72xZ3csjZm6Lay5p+GIJInAMGP5zE4U51qZ6e2yJBE
 
 pub const NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
 const STATE_FILE: &str = "update-check.json";
-/// Held while one process installs an update.
-const UPDATE_LOCK: &str = "update.lock";
+/// Held while one process installs an update. The file is next to the binary,
+/// so the lock covers every user and every state directory.
+const UPDATE_LOCK: &str = ".pickcheck-update.lock";
 const DAY: u64 = 24 * 60 * 60;
 
 /// The daily check runs at the end of another command, so it gives up fast.
@@ -107,11 +109,14 @@ pub fn command(check_only: bool) -> Result<u8> {
         remember(found.as_ref().map(|release| &release.version));
         check_line(&context.current, found.as_ref())
     } else {
+        if !context.release {
+            bail!(FROM_SOURCE);
+        }
         let binary = install::current_binary()?;
-        let lock = state_path()?.with_file_name(UPDATE_LOCK);
+        let lock = binary.with_file_name(UPDATE_LOCK);
         let outcome = install::install(&context, &binary, &lock)?;
         remember(None);
-        outcome.line(&context.current)
+        outcome.line()
     };
     println!("{line}");
     Ok(0)
@@ -137,8 +142,13 @@ fn remember(latest: Option<&Version>) {
 }
 
 fn remember_at(path: &Path, latest: Option<&Version>, now: u64) {
+    // A daily lookup that runs now would write its own answer over this one.
+    let Ok(Some(_lock)) = lock(&path.with_extension("lock")) else {
+        return;
+    };
     let mut state = State::load(path);
     state.checked_at = now;
+    state.failed = false;
     state.latest = latest.map(Version::to_string);
     if latest.is_some() {
         // The command just told the user, so the daily notice waits a day.
@@ -161,14 +171,22 @@ impl Drop for Lock {
 
 /// Takes the lock on `path`. `None` means another process holds it.
 fn lock(path: &Path) -> io::Result<Option<Lock>> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
+    // An existing file is opened for reading only. A lock does not need more,
+    // and the file may belong to another user, such as root after `sudo`.
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)?
+        }
+        Err(error) => return Err(error),
+    };
     match file.try_lock() {
         Ok(()) => Ok(Some(Lock(file))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -197,7 +215,8 @@ pub fn after_command(show: bool) {
     }
     let Ok(path) = state_path() else { return };
     if let Some(line) = daily_notice(&context, &path, now(), show) {
-        eprintln!("note: {line}");
+        // Not `eprintln!`, which ends the process when stderr is closed.
+        let _ = writeln!(io::stderr(), "note: {line}");
     }
 }
 
@@ -225,6 +244,8 @@ struct State {
     latest: Option<String>,
     /// Unix seconds of the last notice.
     noticed_at: u64,
+    /// The last check got no answer, so `latest` is from an earlier one.
+    failed: bool,
 }
 
 impl State {
@@ -263,7 +284,9 @@ fn daily_notice(context: &Context<'_>, path: &Path, now: u64, show: bool) -> Opt
         // The time is saved first. Without a writable state there is no
         // check, so a failure here never causes a request on every run.
         state.save(path).ok()?;
-        if let Ok(found) = latest(context, &context.current) {
+        let found = latest(context, &context.current);
+        state.failed = found.is_err();
+        if let Ok(found) = found {
             state.latest = found.map(|release| release.version.to_string());
         }
         let _ = state.save(path);
@@ -304,6 +327,7 @@ fn status(context: &Context<'_>, enabled: bool, state: &State) -> String {
         Some(version) => available(&version, &context.current),
         None if !enabled => format!("check is off ({NO_CHECK_VAR} or CI)"),
         None if state.checked_at == 0 => "not checked yet".into(),
+        None if state.failed => "the last check got no answer".into(),
         None => "up to date at the last check".into(),
     }
 }

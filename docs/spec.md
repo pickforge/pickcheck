@@ -1367,7 +1367,7 @@ workflow, which uses it on a version tag.
    file owner that the archive names, and runs the new binary with `--version`. It must exit 0 and print `pickcheck <version>`.
 6. Renames the new binary over the old one and keeps the old one next to it as
    `pickcheck.prev` (`pickcheck.exe.prev` on Windows). On Unix the rename is
-   atomic.
+   atomic, and the new binary keeps the file mode of the old one.
 
 It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
 For a binary inside an npm package it adds one `note:` line, see Limits.
@@ -1378,8 +1378,9 @@ up-to-date line. Both exit 0, or 2 with a one-line error; a failed update
 leaves the old binary in place.
 
 Only one `pickcheck update` installs at a time. It holds a lock on
-`update.lock` in the state directory, and a second one exits 2 with
-`another pickcheck update is running`. Under the lock it reads the version of
+`.pickcheck-update.lock` next to the binary, so the lock covers every user and
+every state directory, and a second one exits 2 with
+`another pickcheck update is running`. The empty lock file stays there. Under the lock it reads the version of
 the binary on disk with `--version`. When another process already installed a
 newer version, that version is the one that a release must beat, so an update
 that started earlier never puts an older release back.
@@ -1425,7 +1426,8 @@ repository cannot turn a request of the user's machine on or off. The lookup
 sends the `pickcheck/<version>` user agent and nothing about the checked code.
 
 `doctor` prints the saved state as `update: <state>`. It makes no request and
-prints no notice, so its output never contradicts itself.
+prints no notice, so its output never contradicts itself. After a lookup that
+got no answer, the state is `the last check got no answer`.
 
 ## Configuration
 
@@ -1487,7 +1489,7 @@ Loop-guard counters live in `~/.pickforge/pickcheck/` (override with
 `PICKCHECK_HOME`), per the Pickforge local-storage policy. Hook session state
 lives in its `sessions` directory (see Hook sessions). The time and the result
 of the last update lookup live in its `update-check.json`, next to the lock
-files `update-check.lock` and `update.lock`. Nothing is ever
+file `update-check.lock`. Nothing is ever
 written into the checked repository except by `init`.
 
 ## Golden fixtures

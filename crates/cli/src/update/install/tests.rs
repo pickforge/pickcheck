@@ -140,21 +140,21 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
 
 #[test]
 fn outcome_is_one_line_plus_a_note_for_npm() {
-    let current = version("0.5.0");
     assert_eq!(
-        Outcome::Current(version("0.5.2")).line(&current),
+        Outcome::Current(version("0.5.2")).line(),
         "pickcheck 0.5.2 is up to date"
     );
     let updated = |previous: &str| Outcome::Updated {
+        from: version("0.5.0"),
         version: version("9.9.9"),
         previous: PathBuf::from(previous),
     };
     assert_eq!(
-        updated("bin/pickcheck.prev").line(&current),
+        updated("bin/pickcheck.prev").line(),
         "updated pickcheck 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
     );
     let npm = updated("lib/node_modules/@pickforge/pickcheck/vendor/pickcheck.prev");
-    assert!(npm.line(&current).ends_with(
+    assert!(npm.line().ends_with(
         "\nnote: this binary belongs to an npm package; a reinstall of that package restores the version it pins"
     ));
 }
@@ -244,6 +244,7 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("pickcheck");
         script(&binary, "echo 'pickcheck 0.5.0'");
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o750)).unwrap();
         let server = Server::new().with(&archive_url(), ARCHIVE);
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
         let lock = tempfile::tempdir().unwrap();
@@ -253,10 +254,14 @@ mod unix {
         assert_eq!(
             outcome,
             Outcome::Updated {
+                from: version("0.5.0"),
                 version: version("9.9.9"),
                 previous: previous.clone(),
             }
         );
+        // The new binary keeps the mode of the old one.
+        let mode = fs::metadata(&binary).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
         let run = |path: &Path| {
             let output = Command::new(path).output().unwrap();
             String::from_utf8(output.stdout).unwrap()

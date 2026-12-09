@@ -231,6 +231,7 @@ fn state_survives_a_round_trip_and_a_broken_file() {
         checked_at: 7,
         latest: Some("9.9.9".into()),
         noticed_at: 3,
+        failed: false,
     };
     state.save(&path).unwrap();
     assert_eq!(State::load(&path), state);
@@ -283,6 +284,13 @@ fn quiet_run_keeps_the_notice_for_the_next_run() {
     assert_eq!(daily_notice(&context, &path, 1_000_001, true), None);
     assert!(lock(&path.with_extension("lock")).unwrap().is_none());
     drop(held);
+    // A lock file that this user cannot write, such as one that root made,
+    // still locks.
+    let file = path.with_extension("lock");
+    let mut read_only = fs::metadata(&file).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+    assert!(lock(&file).unwrap().is_some());
     assert!(daily_notice(&context, &path, 1_000_001, true).is_some());
     assert_eq!(server.requests(), 2);
 }
@@ -303,6 +311,7 @@ fn notice_stays_silent_without_a_newer_release() {
         checked_at: 1_000_000,
         latest: Some("9.9.9".into()),
         noticed_at: 0,
+        failed: false,
     };
     state.save(&path).unwrap();
     assert_eq!(
@@ -321,6 +330,14 @@ fn failed_check_is_silent_and_waits_a_day() {
     assert_eq!(daily_notice(&context, &path, 1_000_000, true), None);
     assert_eq!(daily_notice(&context, &path, 1_000_100, true), None);
     assert_eq!(server.requests(), 1);
+    // `doctor` does not call a check without an answer "up to date".
+    let state = State::load(&path);
+    assert_eq!(
+        status(&context, true, &state),
+        "the last check got no answer"
+    );
+    remember_at(&path, None, 1_000_200);
+    assert!(!State::load(&path).failed);
 }
 
 #[test]
@@ -348,6 +365,11 @@ fn explicit_check_is_remembered() {
     );
     remember_at(&path, None, 60);
     assert_eq!(State::load(&path).latest, None);
+    // While a daily lookup holds the lock, its answer is the one that stays.
+    let held = lock(&path.with_extension("lock")).unwrap().unwrap();
+    remember_at(&path, Some(&version("9.9.9")), 70);
+    assert_eq!(State::load(&path).checked_at, 60);
+    drop(held);
 }
 
 #[test]

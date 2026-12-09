@@ -19,6 +19,8 @@ const NPM_HINT: &str = "npm install --global @pickforge/pickcheck";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Updated {
+        /// The version that was on disk, now in `previous`.
+        from: Version,
         version: Version,
         previous: PathBuf,
     },
@@ -27,12 +29,16 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    pub(super) fn line(&self, current: &Version) -> String {
+    pub(super) fn line(&self) -> String {
         match self {
             Outcome::Current(installed) => format!("pickcheck {installed} is up to date"),
-            Outcome::Updated { version, previous } => {
+            Outcome::Updated {
+                from,
+                version,
+                previous,
+            } => {
                 let mut line = format!(
-                    "updated pickcheck {current} to {version}; the previous binary is {}",
+                    "updated pickcheck {from} to {version}; the previous binary is {}",
                     previous.display()
                 );
                 if in_node_modules(previous) {
@@ -77,9 +83,8 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
     if !context.release {
         bail!(FROM_SOURCE);
     }
-    let Some(_lock) =
-        super::lock(lock).with_context(|| format!("cannot lock {}", lock.display()))?
-    else {
+    let folder = binary.parent().context("the binary has no folder")?;
+    let Some(_lock) = super::lock(lock).map_err(|_| cannot_write(folder))? else {
         bail!("another pickcheck update is running");
     };
     // Another update may have replaced the file after this process started.
@@ -92,7 +97,7 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
     let Some(release) = latest(context, &installed)? else {
         return Ok(Outcome::Current(installed));
     };
-    let staging = Staging::new(binary.parent().context("the binary has no folder")?)?;
+    let staging = Staging::new(folder)?;
     let url = format!("{DOWNLOAD_URL}/v{}/{}", release.version, release.name);
     let bytes = (context.fetch)(&url, release.asset.size, DOWNLOAD_TIMEOUT)?;
     check_asset(&bytes, &release.asset)?;
@@ -107,6 +112,7 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
     check_runs(&new, &release.version)?;
     let previous = replace(binary, &new, staging.path())?;
     Ok(Outcome::Updated {
+        from: installed,
         version: release.version,
         previous,
     })
@@ -251,6 +257,8 @@ fn replace(binary: &Path, new: &Path, staging: &Path) -> Result<PathBuf> {
 /// process finds either the old or the new one.
 #[cfg(unix)]
 fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::Result<()> {
+    // The new binary keeps the mode of the old one, such as 0750.
+    fs::set_permissions(new, fs::metadata(binary)?.permissions())?;
     let kept = staging.join("previous");
     if fs::hard_link(binary, &kept).is_err() {
         fs::copy(binary, &kept)?;
