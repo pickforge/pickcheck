@@ -1,6 +1,13 @@
-# PickCheck <version>
+# PickCheck 0.5.0
 
-<One paragraph on what this release is for.>
+This release makes the hooks judge what an agent session changed, not the
+whole file. A hook now compares each violation with the commit where the
+session started and blocks only new or worsened debt, so a small edit in a
+legacy function no longer blocks on debt that was already there.
+`pickcheck explain` shows where a `cognitive` score comes from, and
+`pickcheck tests` holds a ceiling on test lines per source line. Hooks and
+changed-file checks now also work on Windows, through symlinked paths, and on
+files that Git used to report as binary.
 
 ## Changes
 
@@ -106,11 +113,55 @@
   Before, a `-diff` or `binary` attribute, or a NUL byte in a source file,
   made Git report the file as binary with no changed lines, so its changes
   were not checked. (#53)
+- New `pickcheck tests [<dir>]` reports the test lines and the source lines
+  of a directory and their ratio, as text or JSON. A repository can set a
+  ceiling with `tests.budget.max_ratio` in `.pickcheck.json`, and the command
+  then exits 1 when the ratio is above it. With `--base <ref>` the command
+  also measures the merge base and fails only on the statuses in `--fail-on`,
+  as `check --base` does. `check`, `explain`, and the hooks do not use the
+  ceiling. A binary older than this release rejects the key as unknown, so
+  set it only where every user and CI job has 0.5.0. (#79)
 
 ## Validation
 
-- <What was actually run, and where its evidence lives. Nothing aspirational.>
+- `cargo test --workspace --locked --all-targets`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo run -- check crates`, and
+  `cargo llvm-cov --workspace --locked --fail-under-lines 96` (96.82% lines)
+  pass on `main` at 95a5628. The tests also pass on the macOS and Windows
+  runners: https://github.com/pickforge/pickcheck/actions/runs/47747226684
+- The same run measures 14 pinned open-source repositories and matches
+  `tests/corpus/snapshot.json`, so no metric value moved without a recorded
+  diff (#52).
+- The session gate is covered by CLI tests over real Git repositories:
+  commits before `Stop`, merges and rebases, renames, changed configs, state
+  failures, and the pairing cases of #74.
+- `tests` is covered by CLI tests for the ceiling boundary, the base
+  statuses, `--fail-on`, submodules, and config errors, and it ran against a
+  real repository in text and JSON (#79).
 
 ## Known limits
 
-- <What this release does not do, and what is not proven yet.>
+- The session gate sees only what the hook events record. A file that a
+  shell command changes and that is committed before any later hook event is
+  not attributed to the session. An agent that can write to the state
+  directory or to `.git/config` can change the base or hide a file from the
+  diff. `docs/spec.md` "Hook sessions" lists every accepted limit (#73).
+- Session pairing follows the hunks that Git reports. A closure that moves
+  while the lines beside it change can be `new` or `unmatched` and block. A
+  function that takes the name of a removed function can pair with its base
+  and pass as `unchanged` (#76).
+- After a pull or a rebase over many commits, `Stop` parses the diff of the
+  whole tree before it keeps the session files (#72).
+- On Windows, JSON reports use `\` in `file` values (#64), and `--base`
+  cannot read a base path that contains a colon (#65).
+- `check <dir>` still honors the user's global Git ignore and ignore files
+  above the repository, so two machines can scan different files (#67).
+- A Svelte file with millions of nested template literals can still abort
+  the process inside the grammar scanner (#66). Functions nested close to
+  the 3,000-level limit can take seconds to measure (#63).
+- `tests` counts by file. Rust unit tests inside a source file count as
+  source lines, and a `.pickcheck.json` below the measured directory is not
+  read.
+- The `--base` limits of 0.4.0 still hold: functions pair by name within a
+  file, Git picks the merge base in a criss-cross history, and paths that
+  are not UTF-8 are decoded lossily.
