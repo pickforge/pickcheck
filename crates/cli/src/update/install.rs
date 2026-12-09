@@ -257,8 +257,7 @@ fn replace(binary: &Path, new: &Path, staging: &Path) -> Result<PathBuf> {
 /// process finds either the old or the new one.
 #[cfg(unix)]
 fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::Result<()> {
-    // The new binary keeps the mode of the old one, such as 0750.
-    fs::set_permissions(new, fs::metadata(binary)?.permissions())?;
+    keep_access(binary, new)?;
     let kept = staging.join("previous");
     if fs::hard_link(binary, &kept).is_err() {
         fs::copy(binary, &kept)?;
@@ -268,6 +267,21 @@ fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::
     if let Some(dir) = binary.parent() {
         // Best effort: the update is complete without it.
         let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// Gives the new binary the owner, the group, and the permission bits of the
+/// old one, such as `root:staff` with 0750. When the owner or the group cannot
+/// be set, the mode stays at the 0755 of a fresh install: the old mode with
+/// another group could lock out the people who ran the old binary.
+#[cfg(unix)]
+fn keep_access(binary: &Path, new: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+    let old = fs::metadata(binary)?;
+    if chown(new, Some(old.uid()), Some(old.gid())).is_ok() {
+        // Only the permission bits: a setuid or setgid bit is never carried over.
+        fs::set_permissions(new, fs::Permissions::from_mode(old.mode() & 0o777))?;
     }
     Ok(())
 }

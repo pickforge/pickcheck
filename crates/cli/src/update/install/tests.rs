@@ -259,7 +259,8 @@ mod unix {
                 previous: previous.clone(),
             }
         );
-        // The new binary keeps the mode of the old one.
+        // The new binary keeps the mode of the old one, which has the same
+        // owner and group here.
         let mode = fs::metadata(&binary).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
         let run = |path: &Path| {

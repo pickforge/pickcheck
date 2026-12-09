@@ -1367,7 +1367,9 @@ workflow, which uses it on a version tag.
    file owner that the archive names, and runs the new binary with `--version`. It must exit 0 and print `pickcheck <version>`.
 6. Renames the new binary over the old one and keeps the old one next to it as
    `pickcheck.prev` (`pickcheck.exe.prev` on Windows). On Unix the rename is
-   atomic, and the new binary keeps the file mode of the old one.
+   atomic, and the new binary keeps the owner, the group, and the permission
+   bits of the old one. When the owner or the group cannot be kept, the mode
+   is 0755.
 
 It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
 For a binary inside an npm package it adds one `note:` line, see Limits.
