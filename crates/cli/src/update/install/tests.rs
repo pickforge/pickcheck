@@ -93,7 +93,7 @@ fn unpack_reports_a_tar_failure() {
     assert!(
         error
             .to_string()
-            .starts_with("cannot unpack the release with tar: "),
+            .starts_with("cannot unpack the release with tar (it needs xz): "),
         "{error}"
     );
     fs::remove_dir(staging.path().join("unpacked")).unwrap();
@@ -142,8 +142,8 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
 fn outcome_is_one_line_plus_a_note_for_npm() {
     let current = version("0.5.0");
     assert_eq!(
-        Outcome::Current.line(&current),
-        "pickcheck 0.5.0 is up to date"
+        Outcome::Current(version("0.5.2")).line(&current),
+        "pickcheck 0.5.2 is up to date"
     );
     let updated = |previous: &str| Outcome::Updated {
         version: version("9.9.9"),
@@ -160,8 +160,17 @@ fn outcome_is_one_line_plus_a_note_for_npm() {
 }
 
 #[test]
-fn running_binary_is_a_real_file() {
+fn running_binary_is_a_real_file_with_a_plain_path() {
     assert!(current_binary().unwrap().is_file());
+    let plain = |path: &str| without_verbatim_prefix(PathBuf::from(path));
+    assert_eq!(
+        plain(r"\\?\C:\bin\pickcheck.exe"),
+        Path::new(r"C:\bin\pickcheck.exe")
+    );
+    // A network path has no plain form with a drive letter.
+    let network = r"\\?\UNC\server\share\pickcheck.exe";
+    assert_eq!(plain(network), Path::new(network));
+    assert_eq!(plain("/usr/bin/pickcheck"), Path::new("/usr/bin/pickcheck"));
 }
 
 #[test]
@@ -173,7 +182,7 @@ fn source_build_never_replaces_itself() {
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let mut context = context(&fetch, "0.5.0");
     context.release = false;
-    let error = install(&context, &binary).unwrap_err();
+    let error = install(&context, &binary, &dir.path().join("lock")).unwrap_err();
     assert_eq!(error.to_string(), FROM_SOURCE);
     assert_eq!(server.requests(), 0);
 }
@@ -185,9 +194,17 @@ fn current_version_is_left_alone() {
     fs::write(&binary, "old").unwrap();
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    let outcome = install(&context(&fetch, "9.9.9"), &binary).unwrap();
-    assert_eq!(outcome, Outcome::Current);
+    let lock = tempfile::tempdir().unwrap();
+    let lock = lock.path().join("lock");
+    let outcome = install(&context(&fetch, "9.9.9"), &binary, &lock).unwrap();
+    assert_eq!(outcome, Outcome::Current(version("9.9.9")));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    // A second update at the same time stops before any request.
+    let held = super::super::lock(&lock).unwrap().unwrap();
+    let error = install(&context(&fetch, "0.5.0"), &binary, &lock).unwrap_err();
+    assert_eq!(error.to_string(), "another pickcheck update is running");
+    assert_eq!(server.requests(), 1);
+    drop(held);
 }
 
 #[test]
@@ -199,7 +216,13 @@ fn changed_download_never_reaches_the_binary() {
     changed[100] ^= 1;
     let server = Server::new().with(&archive_url(), &changed);
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    let error = install(&context(&fetch, "0.5.0"), &binary).unwrap_err();
+    let lock = tempfile::tempdir().unwrap();
+    let error = install(
+        &context(&fetch, "0.5.0"),
+        &binary,
+        &lock.path().join("lock"),
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), "the download does not match its sha256");
     assert_eq!(fs::read_to_string(&binary).unwrap(), "old");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -223,7 +246,9 @@ mod unix {
         script(&binary, "echo 'pickcheck 0.5.0'");
         let server = Server::new().with(&archive_url(), ARCHIVE);
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-        let outcome = install(&context(&fetch, "0.5.0"), &binary).unwrap();
+        let lock = tempfile::tempdir().unwrap();
+        let lock = lock.path().join("lock");
+        let outcome = install(&context(&fetch, "0.5.0"), &binary, &lock).unwrap();
         let previous = dir.path().join("pickcheck.prev");
         assert_eq!(
             outcome,
@@ -243,6 +268,27 @@ mod unix {
         assert_eq!(server.asked.borrow().last(), Some(&archive_url()));
     }
 
+    /// A process that started as 0.5.0 never undoes an update that another
+    /// process installed in the meantime.
+    #[test]
+    fn version_on_disk_wins_over_the_version_of_this_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("pickcheck");
+        script(&binary, "echo 'pickcheck 9.9.9'");
+        let server = Server::new().with(&archive_url(), ARCHIVE);
+        let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+        let lock = tempfile::tempdir().unwrap();
+        let outcome = install(
+            &context(&fetch, "0.5.0"),
+            &binary,
+            &lock.path().join("lock"),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Current(version("9.9.9")));
+        assert_eq!(server.requests(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn new_binary_must_run_and_name_the_release() {
         let dir = tempfile::tempdir().unwrap();
@@ -258,9 +304,15 @@ mod unix {
                 "the new binary does not start on this system"
             );
         }
+        // Linux refuses to start this file. macOS runs it as a shell script,
+        // which fails.
         fs::write(&binary, "not a program").unwrap();
         let error = check_runs(&binary, &release).unwrap_err();
-        assert_eq!(error.to_string(), "the new binary does not start");
+        assert!(
+            error
+                .to_string()
+                .starts_with("the new binary does not start")
+        );
         let error = check_runs(&dir.path().join("missing"), &release).unwrap_err();
         assert_eq!(error.to_string(), "cannot prepare the new binary");
     }
@@ -279,7 +331,8 @@ mod unix {
         }
         let server = Server::new().with(&archive_url(), ARCHIVE);
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-        let error = install(&context(&fetch, "0.5.0"), &binary).unwrap_err();
+        let error =
+            install(&context(&fetch, "0.5.0"), &binary, &dir.path().join("lock")).unwrap_err();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             error.to_string(),

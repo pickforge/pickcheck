@@ -1358,22 +1358,31 @@ workflow, which uses it on a version tag.
 2. Stops with `pickcheck <version> is up to date` unless the manifest names a
    stable version that is strictly newer by SemVer precedence. An equal, older,
    or prerelease version is never installed.
-3. Reads `update.json.minisig` and checks the signature of the exact manifest
-   bytes against the built-in key. Without a valid signature nothing is
-   downloaded.
+3. Reads `update.json.minisig` of the release that the manifest names, by its
+   `v<version>` tag, and checks the signature of the exact manifest bytes
+   against the built-in key. Without a valid signature nothing is downloaded.
 4. Downloads the archive of its own target from that release and checks its
    size and SHA-256 against the manifest.
-5. Unpacks the archive into a private folder next to the binary and runs the
-   new binary with `--version`. It must exit 0 and print `pickcheck <version>`.
+5. Unpacks the archive into a private folder next to the binary, without the
+   file owner that the archive names, and runs the new binary with `--version`. It must exit 0 and print `pickcheck <version>`.
 6. Renames the new binary over the old one and keeps the old one next to it as
    `pickcheck.prev` (`pickcheck.exe.prev` on Windows). On Unix the rename is
    atomic.
 
 It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
-`pickcheck update --check` does steps 1 to 3 and prints
+For a binary inside an npm package it adds one `note:` line, see Limits.
+`pickcheck update --check` does steps 1 to 3, checks that the release has a
+build for this platform, and prints
 `pickcheck <new> is available (this is <old>); run 'pickcheck update'` or the
 up-to-date line. Both exit 0, or 2 with a one-line error; a failed update
 leaves the old binary in place.
+
+Only one `pickcheck update` installs at a time. It holds a lock on
+`update.lock` in the state directory, and a second one exits 2 with
+`another pickcheck update is running`. Under the lock it reads the version of
+the binary on disk with `--version`. When another process already installed a
+newer version, that version is the one that a release must beat, so an update
+that started earlier never puts an older release back.
 
 Limits:
 
@@ -1384,13 +1393,13 @@ Limits:
   the system `tar`; on Windows both are the tools of `%SystemRoot%\System32`.
   The transport is not trusted, the signature is.
 - The folder of the binary must be writable. If it is not, the error names it.
-- A binary inside an npm package is replaced like any other. A reinstall of the
-  package restores the version that the package pins, so a pinned npm version
-  still pins the gate in CI.
+- A binary inside an npm package is replaced like any other, and the command
+  says so in a `note:` line. A reinstall of the package restores the version
+  that the package pins, so a pinned npm version still pins the gate in CI.
 
-Notice. After `check`, `explain`, `tests`, `init`, and `doctor` exit without an
-error, a release build looks for a newer release at most once in 24 hours, with
-a 3 second limit per request. When it knows of one, it writes one line to
+Notice. After `check`, `explain`, `tests`, and `init` exit without an error, a
+release build looks for a newer release at most once in 24 hours, with a
+3 second limit per request. When it knows of one, it writes one line to
 stderr at most once in 24 hours:
 
 ```
@@ -1399,11 +1408,15 @@ note: pickcheck 0.6.0 is available (this is 0.5.0); run 'pickcheck update'
 
 Stdout and the exit code never change, and a failed lookup is silent. With
 `--format json` the lookup still runs, but the line waits for a later run with
-text output. There is no lookup and no line:
+text output. Commands that run at the same time share one lookup and one
+line: the lookup holds a lock on `update-check.lock` in the state directory,
+and a command that does not get it does nothing. `pickcheck update --check`
+counts as a lookup and as the notice of that day. There is no lookup and no
+line:
 
 - in `hook` commands, which stay offline;
-- when `CI` or `PICKCHECK_NO_UPDATE_CHECK` is set to anything but an empty
-  value, `0`, or `false`;
+- when `CI` or `PICKCHECK_NO_UPDATE_CHECK` is set to any value that is not
+  empty, which includes `0` and `false`;
 - in a binary built from source;
 - when the state directory cannot be written.
 
@@ -1411,8 +1424,8 @@ The opt-out is an environment variable and not a config key, so that a
 repository cannot turn a request of the user's machine on or off. The lookup
 sends the `pickcheck/<version>` user agent and nothing about the checked code.
 
-`doctor` prints the saved state as `update: <state>` and makes no request of
-its own.
+`doctor` prints the saved state as `update: <state>`. It makes no request and
+prints no notice, so its output never contradicts itself.
 
 ## Configuration
 
@@ -1473,7 +1486,8 @@ override of `null` turns it off for that language only.
 Loop-guard counters live in `~/.pickforge/pickcheck/` (override with
 `PICKCHECK_HOME`), per the Pickforge local-storage policy. Hook session state
 lives in its `sessions` directory (see Hook sessions). The time and the result
-of the last update lookup live in its `update-check.json`. Nothing is ever
+of the last update lookup live in its `update-check.json`, next to the lock
+files `update-check.lock` and `update.lock`. Nothing is ever
 written into the checked repository except by `init`.
 
 ## Golden fixtures

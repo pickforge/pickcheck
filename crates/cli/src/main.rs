@@ -90,15 +90,15 @@ enum Command {
 
 impl Command {
     /// Whether the daily look for a newer release runs after this command,
-    /// and whether its notice may go to stderr. Hooks stay offline, and JSON
-    /// output gets no extra line.
+    /// and whether its notice may go to stderr. Hooks stay offline, JSON
+    /// output gets no extra line, and `doctor` only reports the saved state.
     fn update_notice(&self) -> Option<bool> {
         match self {
             Command::Check { format, .. }
             | Command::Explain { format, .. }
             | Command::Tests { format, .. } => Some(*format == Format::Text),
-            Command::Init | Command::Doctor { .. } => Some(true),
-            Command::Hook { .. } | Command::Update { .. } => None,
+            Command::Init => Some(true),
+            Command::Hook { .. } | Command::Doctor { .. } | Command::Update { .. } => None,
         }
     }
 }

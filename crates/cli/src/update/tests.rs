@@ -11,6 +11,10 @@ pub(super) const SIGNATURE: &[u8] =
     include_bytes!("../../tests/fixtures/update/update.json.minisig");
 pub(super) const TARGET: &str = "test-target";
 
+pub(super) fn signature_of_fixture() -> String {
+    signature_url(&version("9.9.9"))
+}
+
 pub(super) fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
 }
@@ -26,7 +30,7 @@ impl Server {
         Self {
             files: vec![
                 (MANIFEST_URL.into(), MANIFEST.to_vec()),
-                (SIGNATURE_URL.into(), SIGNATURE.to_vec()),
+                (signature_of_fixture(), SIGNATURE.to_vec()),
             ],
             asked: RefCell::new(Vec::new()),
         }
@@ -108,19 +112,29 @@ fn signature_must_match_the_exact_bytes_and_key() {
 fn latest_offers_the_build_of_a_newer_signed_release() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    let release = latest(&context(&fetch, "0.5.0")).unwrap().unwrap();
+    let release = latest(&context(&fetch, "0.5.0"), &version("0.5.0"))
+        .unwrap()
+        .unwrap();
     assert_eq!(release.version, version("9.9.9"));
     assert_eq!(release.name, "pickcheck-test-target.tar.xz");
     assert_eq!(release.asset.size, 224);
-    assert_eq!(server.requests(), 2);
+    // The signature comes from the tag of the release that the manifest names.
+    assert_eq!(
+        *server.asked.borrow(),
+        [
+            MANIFEST_URL,
+            "https://github.com/pickforge/pickcheck/releases/download/v9.9.9/update.json.minisig"
+        ]
+    );
 }
 
 #[test]
 fn latest_reads_no_signature_when_nothing_is_newer() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    assert!(latest(&context(&fetch, "9.9.9")).unwrap().is_none());
-    assert!(latest(&context(&fetch, "10.0.0")).unwrap().is_none());
+    let context = context(&fetch, "0.5.0");
+    assert!(latest(&context, &version("9.9.9")).unwrap().is_none());
+    assert!(latest(&context, &version("10.0.0")).unwrap().is_none());
     assert_eq!(*server.asked.borrow(), [MANIFEST_URL, MANIFEST_URL]);
 }
 
@@ -130,7 +144,7 @@ fn latest_refuses_a_newer_release_it_cannot_trust() {
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
         let mut context = context(&fetch, "0.5.0");
         context.target = target;
-        latest(&context).unwrap_err().to_string()
+        latest(&context, &context.current).unwrap_err().to_string()
     };
     let forged = String::from_utf8(MANIFEST.to_vec())
         .unwrap()
@@ -140,7 +154,7 @@ fn latest_refuses_a_newer_release_it_cannot_trust() {
         "the update manifest signature does not match"
     );
     assert_eq!(
-        error(Server::new().without(SIGNATURE_URL), TARGET),
+        error(Server::new().without(&signature_of_fixture()), TARGET),
         "download failed: 404"
     );
     assert_eq!(
@@ -181,7 +195,7 @@ fn check_reports_one_line() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let context = context(&fetch, "0.5.0");
-    let found = latest(&context).unwrap();
+    let found = latest(&context, &context.current).unwrap();
     assert_eq!(
         check_line(&context.current, found.as_ref()),
         "pickcheck 9.9.9 is available (this is 0.5.0); run 'pickcheck update'"
@@ -198,11 +212,12 @@ fn checks_run_only_in_release_builds_outside_ci_without_opt_out() {
     let mut context = context(&fetch, "0.5.0");
     let unset: Option<&str> = None;
     assert!(checks_enabled(&context, unset, unset));
-    assert!(checks_enabled(&context, Some(""), Some("0")));
-    assert!(checks_enabled(&context, Some("false"), unset));
+    assert!(checks_enabled(&context, Some(""), Some("")));
     assert!(!checks_enabled(&context, Some("true"), unset));
-    assert!(!checks_enabled(&context, Some("1"), unset));
     assert!(!checks_enabled(&context, unset, Some("1")));
+    // A doubtful value turns the check off too.
+    assert!(!checks_enabled(&context, Some("false"), unset));
+    assert!(!checks_enabled(&context, unset, Some("0")));
     context.release = false;
     assert!(!checks_enabled(&context, unset, unset));
 }
@@ -263,6 +278,11 @@ fn quiet_run_keeps_the_notice_for_the_next_run() {
     let context = context(&fetch, "0.5.0");
     assert_eq!(daily_notice(&context, &path, 1_000_000, false), None);
     assert_eq!(State::load(&path).latest.as_deref(), Some("9.9.9"));
+    // A command that runs at the same time holds the lock: nothing happens.
+    let held = lock(&path.with_extension("lock")).unwrap().unwrap();
+    assert_eq!(daily_notice(&context, &path, 1_000_001, true), None);
+    assert!(lock(&path.with_extension("lock")).unwrap().is_none());
+    drop(held);
     assert!(daily_notice(&context, &path, 1_000_001, true).is_some());
     assert_eq!(server.requests(), 2);
 }
@@ -323,8 +343,8 @@ fn explicit_check_is_remembered() {
     remember_at(&path, Some(&version("9.9.9")), 50);
     let state = State::load(&path);
     assert_eq!(
-        (state.checked_at, state.latest.as_deref()),
-        (50, Some("9.9.9"))
+        (state.checked_at, state.latest.as_deref(), state.noticed_at),
+        (50, Some("9.9.9"), 50)
     );
     remember_at(&path, None, 60);
     assert_eq!(State::load(&path).latest, None);

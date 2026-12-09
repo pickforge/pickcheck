@@ -18,14 +18,18 @@ const NPM_HINT: &str = "npm install --global @pickforge/pickcheck";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    Updated { version: Version, previous: PathBuf },
-    Current,
+    Updated {
+        version: Version,
+        previous: PathBuf,
+    },
+    /// Nothing is newer than this installed version.
+    Current(Version),
 }
 
 impl Outcome {
     pub(super) fn line(&self, current: &Version) -> String {
         match self {
-            Outcome::Current => format!("pickcheck {current} is up to date"),
+            Outcome::Current(installed) => format!("pickcheck {installed} is up to date"),
             Outcome::Updated { version, previous } => {
                 let mut line = format!(
                     "updated pickcheck {current} to {version}; the previous binary is {}",
@@ -52,22 +56,41 @@ fn in_node_modules(path: &Path) -> bool {
 /// manager puts in `PATH`, resolves to the binary itself.
 pub(super) fn current_binary() -> Result<PathBuf> {
     let path = env::current_exe().context("cannot find the running binary")?;
-    if cfg!(windows) {
-        // Windows already gives the real file, and its canonical form is a
-        // verbatim path that other tools read badly.
-        return Ok(path);
+    let real =
+        fs::canonicalize(&path).with_context(|| format!("cannot resolve {}", path.display()))?;
+    Ok(without_verbatim_prefix(real))
+}
+
+/// Windows resolves `C:\bin\pickcheck.exe` to `\\?\C:\bin\pickcheck.exe`,
+/// a form that `tar` and people read badly. The plain form names the same file.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
     }
-    fs::canonicalize(&path).with_context(|| format!("cannot resolve {}", path.display()))
 }
 
 /// Checks the signed manifest, downloads the release, checks it, and replaces
-/// `binary`. The old binary stays next to it as `<binary>.prev`.
-pub(super) fn install(context: &Context<'_>, binary: &Path) -> Result<Outcome> {
+/// `binary`. The old binary stays next to it as `<binary>.prev`. Only the
+/// process that holds the file `lock` installs.
+pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Result<Outcome> {
     if !context.release {
         bail!(FROM_SOURCE);
     }
-    let Some(release) = latest(context)? else {
-        return Ok(Outcome::Current);
+    let Some(_lock) =
+        super::lock(lock).with_context(|| format!("cannot lock {}", lock.display()))?
+    else {
+        bail!("another pickcheck update is running");
+    };
+    // Another update may have replaced the file after this process started.
+    // The version on disk counts, so that update is never undone.
+    let installed = version_of(binary)
+        .ok()
+        .flatten()
+        .filter(|installed| *installed > context.current)
+        .unwrap_or_else(|| context.current.clone());
+    let Some(release) = latest(context, &installed)? else {
+        return Ok(Outcome::Current(installed));
     };
     let staging = Staging::new(binary.parent().context("the binary has no folder")?)?;
     let url = format!("{DOWNLOAD_URL}/v{}/{}", release.version, release.name);
@@ -149,8 +172,15 @@ fn unpack(tar: &OsStr, archive: &Path, staging: &Path, target: &str) -> Result<P
     let zip = archive
         .extension()
         .is_some_and(|extension| extension == "zip");
-    let output = Command::new(tar)
-        .arg(if zip { "-xf" } else { "-xJf" })
+    let mut command = Command::new(tar);
+    if zip {
+        command.arg("-xf");
+    } else {
+        // As root, tar would give the files the owner that the archive
+        // names, which is the user of the build machine.
+        command.args(["--no-same-owner", "-xJf"]);
+    }
+    let output = command
         .arg(archive)
         .arg("-C")
         .arg(&dir)
@@ -160,7 +190,8 @@ fn unpack(tar: &OsStr, archive: &Path, staging: &Path, target: &str) -> Result<P
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-        bail!("cannot unpack the release with tar: {reason}");
+        let needs = if zip { "" } else { " (it needs xz)" };
+        bail!("cannot unpack the release with tar{needs}: {reason}");
     }
     let binary = if zip {
         dir.join("pickcheck.exe")
@@ -183,14 +214,26 @@ fn check_runs(binary: &Path, version: &Version) -> Result<()> {
         fs::set_permissions(binary, fs::Permissions::from_mode(0o755))
             .context("cannot prepare the new binary")?;
     }
-    let mut command = Command::new(binary);
-    command.arg("--version").stdin(Stdio::null());
-    let output = net::retry_busy(|| command.output()).context("the new binary does not start")?;
-    let printed = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || printed.trim() != format!("pickcheck {version}") {
+    let printed = version_of(binary).context("the new binary does not start")?;
+    if printed.as_ref() != Some(version) {
         bail!("the new binary does not start on this system");
     }
     Ok(())
+}
+
+/// The version that a binary prints for `--version`, or `None` when it fails
+/// or prints something else.
+fn version_of(binary: &Path) -> std::io::Result<Option<Version>> {
+    let mut command = Command::new(binary);
+    command.arg("--version").stdin(Stdio::null());
+    let output = net::retry_busy(|| command.output())?;
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let version = printed
+        .trim()
+        .strip_prefix("pickcheck ")
+        .filter(|_| output.status.success())
+        .and_then(|text| Version::parse(text).ok());
+    Ok(version)
 }
 
 /// Keeps the old binary as `<binary>.prev`, then puts the new one in its
@@ -225,9 +268,21 @@ fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::
 #[cfg(not(unix))]
 fn swap(binary: &Path, new: &Path, previous: &Path, _staging: &Path) -> std::io::Result<()> {
     fs::rename(binary, previous)?;
-    fs::rename(new, binary).inspect_err(|_| {
-        let _ = fs::rename(previous, binary);
-    })
+    // A virus scanner can hold the new file for a moment after it ran once.
+    let mut tries = 0;
+    loop {
+        match fs::rename(new, binary) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = fs::rename(previous, binary);
+                return Err(error);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

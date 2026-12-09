@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     env,
     ffi::OsStr,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -24,14 +24,14 @@ use serde::{Deserialize, Serialize};
 
 const MANIFEST_URL: &str =
     "https://github.com/pickforge/pickcheck/releases/latest/download/update.json";
-const SIGNATURE_URL: &str =
-    "https://github.com/pickforge/pickcheck/releases/latest/download/update.json.minisig";
 const DOWNLOAD_URL: &str = "https://github.com/pickforge/pickcheck/releases/download";
 /// The release workflow signs `update.json` with the matching secret key.
 const PUBLIC_KEY: &str = "RWRnkKBrTv0B72xZ3csjZm6Lay5p+GIJInAMGP5zE4U51qZ6e2yJBEfT";
 
 pub const NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
 const STATE_FILE: &str = "update-check.json";
+/// Held while one process installs an update.
+const UPDATE_LOCK: &str = "update.lock";
 const DAY: u64 = 24 * 60 * 60;
 
 /// The daily check runs at the end of another command, so it gives up fast.
@@ -103,12 +103,13 @@ struct Release {
 pub fn command(check_only: bool) -> Result<u8> {
     let context = Context::real(MANIFEST_TIMEOUT);
     let line = if check_only {
-        let found = latest(&context)?;
+        let found = latest(&context, &context.current)?;
         remember(found.as_ref().map(|release| &release.version));
         check_line(&context.current, found.as_ref())
     } else {
         let binary = install::current_binary()?;
-        let outcome = install::install(&context, &binary)?;
+        let lock = state_path()?.with_file_name(UPDATE_LOCK);
+        let outcome = install::install(&context, &binary, &lock)?;
         remember(None);
         outcome.line(&context.current)
     };
@@ -139,7 +140,40 @@ fn remember_at(path: &Path, latest: Option<&Version>, now: u64) {
     let mut state = State::load(path);
     state.checked_at = now;
     state.latest = latest.map(Version::to_string);
+    if latest.is_some() {
+        // The command just told the user, so the daily notice waits a day.
+        state.noticed_at = now;
+    }
     let _ = state.save(path);
+}
+
+/// An exclusive lock on a file, held until it is dropped. The system also
+/// releases it when the process ends, so a crash leaves no stale lock.
+struct Lock(fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child process that was forked a
+        // moment ago can still hold a copy of it.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes the lock on `path`. `None` means another process holds it.
+fn lock(path: &Path) -> io::Result<Option<Lock>> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -176,12 +210,10 @@ fn checks_enabled(
     context.release && !is_set(ci.as_ref()) && !is_set(opt_out.as_ref())
 }
 
-/// A variable counts as set unless it is empty, `0`, or `false`.
+/// A variable counts as set with any value but the empty one. `0` and `false`
+/// also turn the check off: a doubtful value must not cause a request.
 fn is_set(value: Option<&impl AsRef<OsStr>>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.as_ref();
-        !(value.is_empty() || value == "0" || value == "false")
-    })
+    value.is_some_and(|value| !value.as_ref().is_empty())
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,13 +254,16 @@ fn day_passed(then: u64, now: u64) -> bool {
 }
 
 fn daily_notice(context: &Context<'_>, path: &Path, now: u64, show: bool) -> Option<String> {
+    // Commands that run at the same time would all find the day passed. Only
+    // the one that holds the lock looks and speaks; the others do nothing.
+    let _lock = lock(&path.with_extension("lock")).ok().flatten()?;
     let mut state = State::load(path);
     if day_passed(state.checked_at, now) {
         state.checked_at = now;
         // The time is saved first. Without a writable state there is no
         // check, so a failure here never causes a request on every run.
         state.save(path).ok()?;
-        if let Ok(found) = latest(context) {
+        if let Ok(found) = latest(context, &context.current) {
             state.latest = found.map(|release| release.version.to_string());
         }
         let _ = state.save(path);
@@ -273,19 +308,19 @@ fn status(context: &Context<'_>, enabled: bool, state: &State) -> String {
     }
 }
 
-/// The latest release when it is newer than this binary and has a build for
+/// The latest release when it is newer than `current` and has a build for
 /// this platform. The signature is fetched and checked only for a manifest
 /// that names a newer version, so the usual check is one request.
-fn latest(context: &Context<'_>) -> Result<Option<Release>> {
+fn latest(context: &Context<'_>, current: &Version) -> Result<Option<Release>> {
     let timeout = context.manifest_timeout;
     let bytes = (context.fetch)(MANIFEST_URL, MAX_MANIFEST_BYTES, timeout)?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).context("unreadable update manifest")?;
     let version = Version::parse(&manifest.version).context("invalid version in the manifest")?;
-    if !is_newer(&version, &context.current) {
+    if !is_newer(&version, current) {
         return Ok(None);
     }
-    let signature = (context.fetch)(SIGNATURE_URL, MAX_SIGNATURE_BYTES, timeout)?;
+    let signature = (context.fetch)(&signature_url(&version), MAX_SIGNATURE_BYTES, timeout)?;
     verify(&bytes, &signature, context.key)?;
     let name = archive_name(context.target);
     let asset = manifest
@@ -301,6 +336,12 @@ fn latest(context: &Context<'_>) -> Result<Option<Release>> {
         name,
         asset,
     }))
+}
+
+/// The signature of the release that the manifest names, by its tag. Read
+/// through "latest", it could belong to a release published a moment later.
+fn signature_url(version: &Version) -> String {
+    format!("{DOWNLOAD_URL}/v{version}/update.json.minisig")
 }
 
 fn archive_name(target: &str) -> String {
