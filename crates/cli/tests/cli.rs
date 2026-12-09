@@ -1766,3 +1766,37 @@ fn a_linked_file_is_measured_under_its_own_name() {
     assert!(text.contains("FAIL source.js:1 bad"), "stdout: {text}");
     assert!(!text.contains("UNVERIFIED"), "stdout: {text}");
 }
+
+#[test]
+fn source_build_makes_no_update_check_and_refuses_to_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("note.txt"), "text").unwrap();
+    let run = |args: &[&str]| {
+        binary()
+            .current_dir(dir.path())
+            .env("PICKCHECK_HOME", home.path())
+            .env_remove("CI")
+            .env_remove("PICKCHECK_NO_UPDATE_CHECK")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = run(&["check", "note.txt"]);
+    assert_eq!(check.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&check.stderr).contains("is available"));
+    let doctor = run(&["doctor"]);
+    assert!(
+        String::from_utf8_lossy(&doctor.stdout)
+            .contains("\nupdate: built from source, no update check\n")
+    );
+    // No state file means no request was made.
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    let update = run(&["update"]);
+    assert_eq!(update.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&update.stderr).trim_end(),
+        "error: this pickcheck was built from source and does not update itself; \
+         build the new version or install a release"
+    );
+}

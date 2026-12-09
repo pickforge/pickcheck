@@ -140,6 +140,10 @@ jobs:
         run: |
           ${{ matrix.packages_install }}
       - name: Build artifacts
+        env:
+          # Marks a release build. Only such a binary looks for newer releases
+          # and replaces itself with `pickcheck update`.
+          PICKCHECK_RELEASE: "1"
         run: |
           # Actually do builds and make zips and whatnot
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
@@ -210,14 +214,64 @@ jobs:
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+  # Writes update.json, the manifest that `pickcheck update` trusts, and signs it.
+  # Not part of dist: keep this job, and its use in `host`, when the file is regenerated.
+  update-manifest:
+    needs:
+      - plan
+      - build-local-artifacts
+    if: ${{ always() && needs.plan.outputs.publishing == 'true' && needs.build-local-artifacts.result == 'success' }}
+    # minisign 0.11 or newer reads a key without a password; ubuntu-22.04 has 0.10.
+    runs-on: "ubuntu-24.04"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch local artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: artifacts-build-local-*
+          path: artifacts
+          merge-multiple: true
+      - name: Write and sign the manifest
+        env:
+          PICKCHECK_UPDATE_KEY: ${{ secrets.PICKCHECK_UPDATE_KEY }}
+          VERSION: ${{ fromJson(needs.plan.outputs.val).releases[0].app_version }}
+        run: |
+          [ -n "$PICKCHECK_UPDATE_KEY" ] || { echo "PICKCHECK_UPDATE_KEY is not set"; exit 1; }
+          public=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/cli/src/update.rs)
+          [ -n "$public" ] || { echo "cannot read the public key from update.rs"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign >/dev/null
+          scripts/update-manifest.sh artifacts "$VERSION"
+          cat artifacts/update.json
+          key="$RUNNER_TEMP/update.key"
+          (umask 077; printf '%s\n' "$PICKCHECK_UPDATE_KEY" > "$key")
+          minisign -S -s "$key" -m artifacts/update.json -t "pickcheck $VERSION"
+          rm -f "$key"
+          # The binaries of this commit must accept the signature.
+          minisign -V -P "$public" -m artifacts/update.json
+          # PickCheck refuses the legacy format, which is not prehashed.
+          [ "$(sed -n 2p artifacts/update.json.minisig | base64 -d | head -c 2)" = ED ] \
+            || { echo "the signature is not prehashed"; exit 1; }
+      - name: "Upload the manifest"
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-manifest
+          if-no-files-found: error
+          path: |
+            artifacts/update.json
+            artifacts/update.json.minisig
+
   # Determines if we should publish/announce
   host:
     needs:
       - plan
       - build-local-artifacts
       - build-global-artifacts
+      - update-manifest
     # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') && needs.update-manifest.result == 'success' }}
     # Only this job creates the GitHub Release and uploads assets
     permissions:
       "contents": "write"
@@ -268,6 +322,11 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
+      - name: "Download the signed update manifest"
+        uses: actions/download-artifact@v8
+        with:
+          name: update-manifest
+          path: artifacts
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"

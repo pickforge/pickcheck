@@ -1,0 +1,290 @@
+use std::time::Duration;
+
+use super::super::tests::{Server, context, version};
+use super::*;
+
+const ARCHIVE: &[u8] =
+    include_bytes!("../../../tests/fixtures/update/pickcheck-test-target.tar.xz");
+
+fn archive_url() -> String {
+    format!("{DOWNLOAD_URL}/v9.9.9/pickcheck-test-target.tar.xz")
+}
+
+/// Packs `entry` of `dir` with the system tar, in the archive format of this
+/// platform's releases.
+fn pack(dir: &Path, archive: &str, entry: &str) -> PathBuf {
+    let flag = if archive.ends_with(".zip") {
+        "-acf"
+    } else {
+        "-cJf"
+    };
+    let status = Command::new(net::system_tool("tar"))
+        .current_dir(dir)
+        .args([flag, archive, entry])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    dir.join(archive)
+}
+
+#[test]
+fn download_must_match_the_signed_size_and_sha256() {
+    let asset = |size, sha256: &str| Asset {
+        size,
+        sha256: sha256.into(),
+    };
+    let real = "b1419427875c5b0ae05034e876ec5160681bee1bc9c4b74a0a32b21197c569e0";
+    assert!(check_asset(ARCHIVE, &asset(224, real)).is_ok());
+    assert!(check_asset(ARCHIVE, &asset(224, &real.to_uppercase())).is_ok());
+    let error = check_asset(ARCHIVE, &asset(224, &real.replace('b', "c"))).unwrap_err();
+    assert_eq!(error.to_string(), "the download does not match its sha256");
+    let error = check_asset(ARCHIVE, &asset(225, real)).unwrap_err();
+    assert_eq!(error.to_string(), "the download has the wrong size");
+}
+
+#[test]
+fn unpack_finds_the_binary_of_this_platform() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archive, entry, binary) = if cfg!(windows) {
+        ("pickcheck-t.zip", "pickcheck.exe", "pickcheck.exe")
+    } else {
+        ("pickcheck-t.tar.xz", "pickcheck-t", "pickcheck-t/pickcheck")
+    };
+    let source = dir.path().join(binary);
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, "new").unwrap();
+    let archive = pack(dir.path(), archive, entry);
+    let staging = Staging::new(dir.path()).unwrap();
+    let tar = net::system_tool("tar");
+    let unpacked = unpack(&tar, &archive, staging.path(), "t").unwrap();
+    assert_eq!(fs::read_to_string(&unpacked).unwrap(), "new");
+    assert!(unpacked.starts_with(staging.path()));
+    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    assert_eq!(error.to_string(), "cannot unpack the release");
+}
+
+#[test]
+fn unpack_refuses_an_archive_without_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("README.md"), "text").unwrap();
+    let name = if cfg!(windows) {
+        "pickcheck-t.zip"
+    } else {
+        "pickcheck-t.tar.xz"
+    };
+    let archive = pack(dir.path(), name, "README.md");
+    let staging = Staging::new(dir.path()).unwrap();
+    let tar = net::system_tool("tar");
+    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the release archive has no pickcheck binary"
+    );
+}
+
+#[test]
+fn unpack_reports_a_tar_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pickcheck-t.tar.xz");
+    fs::write(&archive, "not an archive").unwrap();
+    let staging = Staging::new(dir.path()).unwrap();
+    let tar = net::system_tool("tar");
+    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("cannot unpack the release with tar: "),
+        "{error}"
+    );
+    fs::remove_dir(staging.path().join("unpacked")).unwrap();
+    let missing = OsStr::new("pickcheck-no-such-tar");
+    let error = unpack(missing, &archive, staging.path(), "t").unwrap_err();
+    assert_eq!(error.to_string(), "cannot run tar to unpack the release");
+}
+
+#[test]
+fn replace_keeps_the_previous_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("pickcheck");
+    fs::write(&binary, "one").unwrap();
+    for (new, old) in [("two", "one"), ("three", "two")] {
+        let staging = Staging::new(dir.path()).unwrap();
+        let fresh = staging.path().join("pickcheck");
+        fs::write(&fresh, new).unwrap();
+        let previous = replace(&binary, &fresh, staging.path()).unwrap();
+        assert_eq!(previous, dir.path().join("pickcheck.prev"));
+        assert_eq!(fs::read_to_string(&binary).unwrap(), new);
+        assert_eq!(fs::read_to_string(&previous).unwrap(), old);
+    }
+    let staging = Staging::new(dir.path()).unwrap();
+    let error = replace(&binary, &staging.path().join("missing"), staging.path()).unwrap_err();
+    assert!(error.to_string().starts_with("cannot replace "));
+    assert!(binary.exists());
+}
+
+#[test]
+fn staging_is_removed_and_names_a_folder_it_cannot_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Staging::new(dir.path()).unwrap().path().to_owned();
+    assert!(!path.exists());
+    let file = dir.path().join("node_modules");
+    fs::write(&file, "").unwrap();
+    let error = Staging::new(&file).err().unwrap().to_string();
+    assert!(error.starts_with("cannot write "), "{error}");
+    assert!(error.ends_with("npm install --global @pickforge/pickcheck"));
+    let plain = dir.path().join("plain");
+    fs::write(&plain, "").unwrap();
+    let error = Staging::new(&plain).err().unwrap().to_string();
+    assert_eq!(error, format!("cannot write {}", plain.display()));
+}
+
+#[test]
+fn outcome_is_one_line_plus_a_note_for_npm() {
+    let current = version("0.5.0");
+    assert_eq!(
+        Outcome::Current.line(&current),
+        "pickcheck 0.5.0 is up to date"
+    );
+    let updated = |previous: &str| Outcome::Updated {
+        version: version("9.9.9"),
+        previous: PathBuf::from(previous),
+    };
+    assert_eq!(
+        updated("bin/pickcheck.prev").line(&current),
+        "updated pickcheck 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
+    );
+    let npm = updated("lib/node_modules/@pickforge/pickcheck/vendor/pickcheck.prev");
+    assert!(npm.line(&current).ends_with(
+        "\nnote: this binary belongs to an npm package; a reinstall of that package restores the version it pins"
+    ));
+}
+
+#[test]
+fn running_binary_is_a_real_file() {
+    assert!(current_binary().unwrap().is_file());
+}
+
+#[test]
+fn source_build_never_replaces_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("pickcheck");
+    fs::write(&binary, "old").unwrap();
+    let server = Server::new();
+    let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+    let mut context = context(&fetch, "0.5.0");
+    context.release = false;
+    let error = install(&context, &binary).unwrap_err();
+    assert_eq!(error.to_string(), FROM_SOURCE);
+    assert_eq!(server.requests(), 0);
+}
+
+#[test]
+fn current_version_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("pickcheck");
+    fs::write(&binary, "old").unwrap();
+    let server = Server::new();
+    let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+    let outcome = install(&context(&fetch, "9.9.9"), &binary).unwrap();
+    assert_eq!(outcome, Outcome::Current);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn changed_download_never_reaches_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("pickcheck");
+    fs::write(&binary, "old").unwrap();
+    let mut changed = ARCHIVE.to_vec();
+    changed[100] ^= 1;
+    let server = Server::new().with(&archive_url(), &changed);
+    let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+    let error = install(&context(&fetch, "0.5.0"), &binary).unwrap_err();
+    assert_eq!(error.to_string(), "the download does not match its sha256");
+    assert_eq!(fs::read_to_string(&binary).unwrap(), "old");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn script(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn update_installs_the_signed_release_and_keeps_the_old_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("pickcheck");
+        script(&binary, "echo 'pickcheck 0.5.0'");
+        let server = Server::new().with(&archive_url(), ARCHIVE);
+        let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+        let outcome = install(&context(&fetch, "0.5.0"), &binary).unwrap();
+        let previous = dir.path().join("pickcheck.prev");
+        assert_eq!(
+            outcome,
+            Outcome::Updated {
+                version: version("9.9.9"),
+                previous: previous.clone(),
+            }
+        );
+        let run = |path: &Path| {
+            let output = Command::new(path).output().unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(run(&binary), "pickcheck 9.9.9\n");
+        assert_eq!(run(&previous), "pickcheck 0.5.0\n");
+        // Nothing else is left behind.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(server.asked.borrow().last(), Some(&archive_url()));
+    }
+
+    #[test]
+    fn new_binary_must_run_and_name_the_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("pickcheck");
+        let release = version("9.9.9");
+        script(&binary, "echo 'pickcheck 9.9.9'");
+        assert!(check_runs(&binary, &release).is_ok());
+        for body in ["echo 'pickcheck 9.9.8'", "echo 'pickcheck 9.9.9'; exit 1"] {
+            script(&binary, body);
+            let error = check_runs(&binary, &release).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "the new binary does not start on this system"
+            );
+        }
+        fs::write(&binary, "not a program").unwrap();
+        let error = check_runs(&binary, &release).unwrap_err();
+        assert_eq!(error.to_string(), "the new binary does not start");
+        let error = check_runs(&dir.path().join("missing"), &release).unwrap_err();
+        assert_eq!(error.to_string(), "cannot prepare the new binary");
+    }
+
+    #[test]
+    fn folder_without_write_access_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("bin");
+        fs::create_dir(&folder).unwrap();
+        let binary = folder.join("pickcheck");
+        fs::write(&binary, "old").unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(folder.join("probe"), "").is_ok() {
+            // Root ignores the mode, so the case cannot happen here.
+            return;
+        }
+        let server = Server::new().with(&archive_url(), ARCHIVE);
+        let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+        let error = install(&context(&fetch, "0.5.0"), &binary).unwrap_err();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("cannot write {}", folder.display())
+        );
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "old");
+    }
+}
