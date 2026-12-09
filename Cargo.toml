@@ -15,7 +15,7 @@ dirs = "=6.0.0"
 globset = "=0.4.20"
 ignore = "=0.4.33"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 tempfile = "=3.27.0"
 tree-sitter = "=0.26.13"
 tree-sitter-dart = "=0.2.0"
