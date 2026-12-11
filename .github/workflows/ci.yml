@@ -55,13 +55,13 @@ jobs:
 
   osv-scanner:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: google/osv-scanner-action/osv-scanner-action@v2.5.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          scan-args: |-
-            --config=osv-scanner.toml
-            --lockfile=Cargo.lock
+          persist-credentials: false
+      - uses: pickforge/.github/actions/dependency-gate@57af730a714b2029a498db92aacc910ce02b3803
 
   corpus:
     runs-on: ubuntu-24.04
