@@ -1,57 +1,35 @@
 # PickCheck brand assets
 
-Artwork for PickCheck, formerly complexity-gate. It follows the Pickforge brand
-kit in `pickforge/branding-visual`. The brand standard puts README assets in
-`assets/branding/`; this repo keeps them under `docs/assets/branding/`.
+Brand v3 (**Marble and Ember**) dark-only artwork for PickCheck, part of Pickforge Studio. This repository keeps its README and social assets under `docs/assets/branding/`.
 
 | File | Use |
-|---|---|
-| `pickcheck-mark-128.svg` | Canonical mark. Source geometry for every other file. |
-| `pickcheck-mark-light.svg` | Light-mode mark on cream. |
-| `pickcheck-mark-mono.svg` | Monochrome mark for print. |
-| `pickcheck-mark-raster.png` | 512px raster mark, same as `pickcheck-mark-512.png`. |
-| `pickcheck-favicon.svg`, `pickcheck-favicon-{16,32}.png`, `pickcheck-favicon.ico` | Favicon source and fallbacks. |
-| `pickcheck-app-icon.svg`, `pickcheck-app-icon-{32,64,128,256,512,1024}.png` | Icon with the ember halo, for avatars and package listings. |
-| `pickcheck-wordmark.svg`, `pickcheck-wordmark.png` | Wordmark export. |
-| `pickcheck-lockup-stacked.svg`, `pickcheck-lockup-stacked.png` | Stacked lockup. |
-| `pickcheck-mark-512.png` | Raster mark for surfaces that cannot use SVG. |
-| `pickcheck-lockup-horizontal.svg` | README hero, width 560. |
-| `pickcheck-lockup-horizontal.png` | Raster lockup, 1440 × 360. |
-| `pickcheck-stop-hook-mock.svg` | README product mock, width 900. |
-| `pickcheck-og-image.svg` | Social card source, 1200 × 630. |
-| `pickcheck-og-image.png` | Social card upload, 1200 × 630. |
-| `pickcheck-social-generated.png` | Optional generated social card, 1730 × 909. See provenance. |
-| `pickforge-studio-footer.svg` | Shared footer, copied from `branding-visual/assets/pickforge/`. |
+| --- | --- |
+| `pickcheck-mark-128.svg` | Canonical twin-pan balance scales marble mark (`#E9E6DF` marble + `#FF7A1A` ember on 48-unit grid, scaled to `128 × 128`). |
+| `pickcheck-mark-mono.svg` | Monochrome mark for single-color print. |
+| `pickcheck-mark-512.png`, `pickcheck-mark-raster.png` | 512 px raster mark for surfaces that cannot use SVG. |
+| `pickcheck-favicon.svg`, `pickcheck-favicon-{16,32}.png`, `pickcheck-favicon.ico` | Favicon source and fallbacks on `#0A0A0B`. |
+| `pickcheck-app-icon.svg`, `pickcheck-app-icon-{32,64,128,256,512,1024}.png` | App icon tile on `#0A0A0B` for avatars and package listings. |
+| `pickcheck-athena-bust.svg`, `pickcheck-athena-bust.png` | Athena 1-bit Bayer 4×4 dithered marble bust with lower-right ember rim light (original generated art; no photographs). |
+| `pickcheck-wordmark.svg`, `pickcheck-wordmark.png` | Wordmark export (`PICKFORGE` in Geist Mono + `PickCheck` in GFS Didot 400). |
+| `pickcheck-lockup-horizontal.svg`, `pickcheck-lockup-horizontal.png` | README hero horizontal lockup (`560 × 160` SVG, `1120 × 320` PNG). |
+| `pickcheck-lockup-stacked.svg`, `pickcheck-lockup-stacked.png` | Stacked product lockup. |
+| `pickcheck-stop-hook-mock.svg` | README product mock (`1200 × 720`, width 900 in README). |
+| `pickcheck-og-image.svg`, `pickcheck-og-image.png` | Social card (`1200 × 630`) pairing the lockup with the 1-bit Athena bust. |
+| `pickforge-studio-footer.svg` | Shared Pickforge Studio footer with the v3 Lasca mark. |
 
-## Mark
+## Visual language (Marble and Ember)
 
-A 128 × 128 dark square with four off-white corner brackets. Inside, two branch
-paths merge into one stem that ends at the single `#FF7A1A` ember dot: the
-branches of a function, checked down to one result.
-
-The lockup, social card, and mock reuse the mark's path coordinates. Only stroke
-widths and the dot radius are sized for each scale. Keep the ember solid and
-alone. Do not add a checkmark or gradient to the mark.
+- **Palette (dark-only):** ground `#0A0A0B`, surface 1 `#0F0F11`, surface 2 `#17171A`, ink `#F2F2F3`, muted `#8B8B93`, hairline `rgba(255, 255, 255, 0.10)`, marble `#E9E6DF`, on-marble `#0A0A0B`, ember `#FF7A1A`.
+- **Mark:** A monolithic marble twin-pan balance on a `48 × 48` grid with a circular lower-right chip cutout (`cx="36" cy="36.5" r="10.2"`) and a solid ember dot (`cx="36.5" cy="37" r="6.3"`). Never move the chip, recolor the marble or ember, or add glow filters.
+- **Typography:** `GFS Didot` 400 (fallback `Bodoni Moda`, `Georgia`, `serif`) for display titles, `Geist` 400/500/600 for prose, and `Geist Mono` 400/500 for state labels and commands.
+- **Bust:** Original 1-bit Bayer 4×4 dithered Athena bust rendered on `#0A0A0B` with lower-right `#FF7A1A` forge light.
 
 ## PNG exports
 
-PNGs are rendered from the SVGs with `rsvg-convert` and the Geist fonts
-installed. Text stays vector in every SVG; no raster is embedded.
+Raster exports are rendered from the SVGs with `rsvg-convert` (and `pickcheck-athena-bust.png` via nearest-neighbor 2× scaling to keep 1-bit pixels sharp):
 
 ```sh
 rsvg-convert -w 512 pickcheck-mark-128.svg -o pickcheck-mark-512.png
-rsvg-convert -w 1440 pickcheck-lockup-horizontal.svg -o pickcheck-lockup-horizontal.png
-rsvg-convert pickcheck-og-image.svg -o pickcheck-og-image.png
+rsvg-convert -w 1120 pickcheck-lockup-horizontal.svg -o pickcheck-lockup-horizontal.png
+rsvg-convert -w 1200 pickcheck-og-image.svg -o pickcheck-og-image.png
 ```
-
-## Generated social card provenance
-
-`pickcheck-social-generated.png` is an unedited copy of a Codex candidate made
-with its built-in image generation tool from a text prompt that referenced a
-generated hero candidate. The branch motif and product-name-first layout were
-chosen from that candidate and redrawn as original SVG geometry in the files
-above.
-
-Limitations: it is a bitmap, 1730 × 909 instead of the requested 1200 × 630.
-Fonts, colors, and geometry are approximate, with slight texture in the
-lettering and dot. It is not a canonical asset. Prefer `pickcheck-og-image.png`.
