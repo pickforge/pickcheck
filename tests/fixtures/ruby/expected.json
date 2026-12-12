@@ -1,0 +1,542 @@
+{
+  "reference": {
+    "tool": "hand-derived",
+    "version": "fixture comments",
+    "functions": [
+      {
+        "function": "RubyFixture.trivial",
+        "line": 5,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; no decisions",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "RubyFixture.at_limit",
+        "line": 10,
+        "complexity": 15,
+        "hand_derived": true,
+        "derivation": "base 1 + 14 postfix if modifiers",
+        "cognitive_derivation": "14 postfix ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "RubyFixture.over_complexity",
+        "line": 30,
+        "complexity": 16,
+        "hand_derived": true,
+        "derivation": "base 1 + 15 postfix if modifiers",
+        "cognitive_derivation": "15 postfix ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "RubyFixture.over_depth",
+        "line": 52,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + if + for + while + inner if + rescue",
+        "cognitive_derivation": "if +1; for +2; while +3; begin-rescue leaves nesting at 3; inner if +4; rescue +4"
+      },
+      {
+        "function": "RubyFixture.over_lines",
+        "line": 71,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; straight-line code",
+        "cognitive_derivation": "straight-line code, no flow breaks"
+      },
+      {
+        "function": "RubyFixture.over_params",
+        "line": 175,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in body (default param ternary excluded)",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      },
+      {
+        "function": "RubyFixture.nested",
+        "line": 180,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + postfix if inside each block (lambdas measured separately)",
+        "cognitive_derivation": "postfix if +1 at nesting 0 inside each block"
+      },
+      {
+        "function": "handler",
+        "line": 181,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in bound stabby lambda",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      },
+      {
+        "function": "invoke",
+        "line": 182,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; bound stabby lambda",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "<anonymous>",
+        "line": 183,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; anonymous stabby lambda",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "RubyFixture.decisions",
+        "line": 193,
+        "complexity": 16,
+        "hand_derived": true,
+        "derivation": "base 1 + if + && + elsif + unless + for + while + until + 2 whens + 1 in_clause + ||= + rescue + ternary + || + rescue_modifier",
+        "cognitive_derivation": "if +1, && +1, elsif +1, unless +1, for +1, while +1, until +1, case +1, case_match +1, ||= +1, rescue +1, nested ternary +2, || +1, rescue_modifier +1"
+      },
+      {
+        "function": "RubyFixture.else_if_chain",
+        "line": 239,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + if + 3 elsif",
+        "cognitive_derivation": "if +1; 3 elsif (+1 each); else +1"
+      },
+      {
+        "function": "RubyFixture.flat_dispatch",
+        "line": 254,
+        "complexity": 7,
+        "hand_derived": true,
+        "derivation": "base 1 + 6 when arms (else adds 0)",
+        "cognitive_derivation": "single case at nesting 0 (+1)"
+      },
+      {
+        "function": "RubyFixture.mixed_boolean_sequence",
+        "line": 267,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + && + || + and",
+        "cognitive_derivation": "three operator-kind runs: && (+1), || (+1), and (+1)"
+      },
+      {
+        "function": "RubyFixture.over_bool_ops",
+        "line": 272,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + 4 && operators",
+        "cognitive_derivation": "single homogeneous && sequence (+1)"
+      },
+      {
+        "function": "RubyFixture.nested_three_deep",
+        "line": 277,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + 3 nested ifs",
+        "cognitive_derivation": "if +1 (nesting 0); if +2 (nesting 1); if +3 (nesting 2)"
+      },
+      {
+        "function": "RubyFixture.string_operators",
+        "line": 289,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; operators inside strings and comments add 0",
+        "cognitive_derivation": "no flow breaks outside strings and comments"
+      },
+      {
+        "function": "RubyFixture.bare_begin_and_ensure",
+        "line": 295,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; bare begin without rescue and ensure add 0",
+        "cognitive_derivation": "bare begin without rescue and ensure add 0"
+      },
+      {
+        "function": "RubyFixture.if_breaks_bool_chain",
+        "line": 305,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + 2 outer && + if + 2 inner &&",
+        "cognitive_derivation": "outer && +1; if +1; else +1; two inner && sequences (+1 each)"
+      },
+      {
+        "function": "RubyFixture.modifier_breaks_bool_chain",
+        "line": 310,
+        "complexity": 12,
+        "hand_derived": true,
+        "derivation": "base 1 + 2*(2 outer && + modifier + 2 inner &&) + ||",
+        "cognitive_derivation": "each line: outer && +1, modifier +1, inner && +1; plus final || +1"
+      },
+      {
+        "function": "RubyFixture.case_nested_if",
+        "line": 317,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + when + nested if (else adds 0)",
+        "cognitive_derivation": "case +1 (nesting 0); nested if inside when +2 (nesting 1)"
+      },
+      {
+        "function": "RubyFixture.rescue_modifier_body",
+        "line": 329,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + rescue_modifier + ternary",
+        "cognitive_derivation": "rescue_modifier +1 (nesting 0); protected ternary +1 (nesting 0)"
+      },
+      {
+        "function": "RubyFixture.rescue_modifier_handler",
+        "line": 333,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + rescue_modifier + ternary",
+        "cognitive_derivation": "rescue_modifier +1 (nesting 0); handler ternary +2 (nesting 1)"
+      },
+      {
+        "function": "RubyFixture.pattern_match_wildcard",
+        "line": 338,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + in 1 + guarded in _ if flag (unguarded in _ adds 0)",
+        "cognitive_derivation": "single case_match at nesting 0 (+1)"
+      },
+      {
+        "function": "RubyFixture.lambda_bindings",
+        "line": 347,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ||= operator assignment",
+        "cognitive_derivation": "||= +1"
+      },
+      {
+        "function": "lazy",
+        "line": 348,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; lambda bound via ||=",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "wrapped",
+        "line": 349,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; lambda bound through grouping parens",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "RubyFixture.build",
+        "line": 353,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in singleton method",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      }
+    ]
+  },
+  "functions": [
+    {
+      "function": "RubyFixture.trivial",
+      "line": 5,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.at_limit",
+      "line": 10,
+      "complexity": 15,
+      "cognitive": 14,
+      "depth": 1,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.over_complexity",
+      "line": 30,
+      "complexity": 16,
+      "cognitive": 15,
+      "depth": 1,
+      "lines": 19,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.over_depth",
+      "line": 52,
+      "complexity": 6,
+      "cognitive": 14,
+      "depth": 5,
+      "lines": 17,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.over_lines",
+      "line": 71,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 102,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.over_params",
+      "line": 175,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 7,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.nested",
+      "line": 180,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 9,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "handler",
+      "line": 181,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "invoke",
+      "line": 182,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "<anonymous>",
+      "line": 183,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.decisions",
+      "line": 193,
+      "complexity": 16,
+      "cognitive": 15,
+      "depth": 1,
+      "lines": 44,
+      "params": 5,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.else_if_chain",
+      "line": 239,
+      "complexity": 5,
+      "cognitive": 5,
+      "depth": 1,
+      "lines": 13,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.flat_dispatch",
+      "line": 254,
+      "complexity": 7,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 11,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.mixed_boolean_sequence",
+      "line": 267,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 4,
+      "bool_ops": 3,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.over_bool_ops",
+      "line": 272,
+      "complexity": 5,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 5,
+      "bool_ops": 4,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.nested_three_deep",
+      "line": 277,
+      "complexity": 4,
+      "cognitive": 6,
+      "depth": 3,
+      "lines": 10,
+      "params": 3,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.string_operators",
+      "line": 289,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.bare_begin_and_ensure",
+      "line": 295,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 8,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.if_breaks_bool_chain",
+      "line": 305,
+      "complexity": 6,
+      "cognitive": 5,
+      "depth": 1,
+      "lines": 3,
+      "params": 6,
+      "bool_ops": 2,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.modifier_breaks_bool_chain",
+      "line": 310,
+      "complexity": 12,
+      "cognitive": 7,
+      "depth": 1,
+      "lines": 5,
+      "params": 6,
+      "bool_ops": 2,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.case_nested_if",
+      "line": 317,
+      "complexity": 3,
+      "cognitive": 3,
+      "depth": 2,
+      "lines": 10,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.rescue_modifier_body",
+      "line": 329,
+      "complexity": 3,
+      "cognitive": 2,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.rescue_modifier_handler",
+      "line": 333,
+      "complexity": 3,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.pattern_match_wildcard",
+      "line": 338,
+      "complexity": 3,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 7,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.lambda_bindings",
+      "line": 347,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 5,
+      "params": 1,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "lazy",
+      "line": 348,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "wrapped",
+      "line": 349,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "RubyFixture.build",
+      "line": 353,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    }
+  ]
+}

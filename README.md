@@ -6,7 +6,7 @@
 
 A complexity gate for coding agents. **Talanton** measures every function an agent
 changes with tree-sitter, for JavaScript, TypeScript, TSX, Svelte, Dart, Rust,
-Python, Go, Shell, Kotlin, Swift, Java, C#, C, and C++, without external linters. Its hooks block completion while a
+Python, Go, Shell, Kotlin, Swift, Java, C#, C, C++, and Ruby, without external linters. Its hooks block completion while a
 changed function exceeds its limits, up to a configured retry cap.
 
 Pickforge Talanton is part of [Pickforge Studio](https://pickforge.dev).

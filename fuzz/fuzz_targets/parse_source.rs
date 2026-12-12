@@ -10,7 +10,7 @@ use std::{
 use libfuzzer_sys::fuzz_target;
 use pickforge_talanton_core::{Language, parse_source};
 
-const LANGUAGES: [Language; 15] = [
+const LANGUAGES: [Language; 16] = [
     Language::JavaScript,
     Language::TypeScript,
     Language::Tsx,
@@ -26,6 +26,7 @@ const LANGUAGES: [Language; 15] = [
     Language::CSharp,
     Language::C,
     Language::Cpp,
+    Language::Ruby,
 ];
 
 /// Compile-time check so adding a `Language` variant requires updating `LANGUAGES`.
@@ -44,7 +45,8 @@ const _: fn(Language) = |language| match language {
     | Language::Java
     | Language::CSharp
     | Language::C
-    | Language::Cpp => {}
+    | Language::Cpp
+    | Language::Ruby => {}
 };
 
 /// Matches `crates/core/src/language.rs`'s measurement stack guarantee without

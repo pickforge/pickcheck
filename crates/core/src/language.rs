@@ -26,6 +26,7 @@ pub enum Language {
     CSharp = 12,
     C = 13,
     Cpp = 14,
+    Ruby = 15,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1018,7 +1019,9 @@ pub(crate) fn is_grouping_parens(node: Node<'_>) -> bool {
     if node.kind() == "parenthesized_expression" {
         return true;
     }
-    if node.kind() != "tuple_expression" || node.child_by_field_name("name").is_some() {
+    let single_expr_group = node.kind() == "parenthesized_statements"
+        || (node.kind() == "tuple_expression" && node.child_by_field_name("name").is_none());
+    if !single_expr_group {
         return false;
     }
     let mut cursor = node.walk();
@@ -1054,6 +1057,12 @@ pub(crate) fn visit_unit_parts<'tree>(
         }
         return;
     }
+    if language == Language::Ruby && matches!(node.kind(), "method" | "singleton_method") {
+        if let Some(body) = node.child_by_field_name("body") {
+            visit(body);
+        }
+        return;
+    }
     visit(function_body_node(node));
     if language.def().redirected_function_wrapper.is_some() {
         visit_redirects(node, &mut visit);
@@ -1077,7 +1086,6 @@ fn function_body_node<'tree>(node: Node<'tree>) -> Node<'tree> {
         })
         .unwrap_or(node)
 }
-
 fn visit_redirects<'tree>(node: Node<'tree>, visit: &mut impl FnMut(Node<'tree>)) {
     let mut cursor = node.walk();
     for redirect in node.children_by_field_name("redirect", &mut cursor) {
@@ -1207,9 +1215,10 @@ fn is_default_arm(node: Node<'_>, wildcard_text: &str, source: &str) -> bool {
                 .is_some_and(|inner| node_text(inner, source).trim() == wildcard_text);
         let mut cursor = node.walk();
         wildcard
-            && !node
-                .children(&mut cursor)
-                .any(|child| child.kind() == "when_clause" || node_text(child, source) == "when")
+            && !node.children(&mut cursor).any(|child| {
+                matches!(child.kind(), "when_clause" | "if_guard" | "unless_guard")
+                    || node_text(child, source) == "when"
+            })
     })
 }
 
@@ -1246,7 +1255,7 @@ fn function_name(
         if is_function(language, item.kind()) {
             break;
         }
-        if !binding_wrapper(item.kind()) {
+        if !binding_wrapper(item) {
             break;
         }
         child = item;
@@ -1408,7 +1417,10 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
         "init_declarator" => ("declarator", "value"),
         "let_declaration" => ("pattern", "value"),
         "pair" => ("key", "value"),
-        "assignment_expression" | "assignment_statement" => ("left", "right"),
+        "assignment"
+        | "operator_assignment"
+        | "assignment_expression"
+        | "assignment_statement" => ("left", "right"),
         "short_var_declaration" => ("left", "right"),
         _ => return None,
     };
@@ -1466,11 +1478,11 @@ fn kotlin_property_name<'source>(node: Node<'_>, source: &'source str) -> Option
     ident.utf8_text(source.as_bytes()).ok()
 }
 
-fn binding_wrapper(kind: &str) -> bool {
+fn binding_wrapper(node: Node<'_>) -> bool {
     matches!(
-        kind,
+        node.kind(),
         "parenthesized_expression" | "expression_list" | "annotated_lambda"
-    )
+    ) || (node.kind() == "parenthesized_statements" && is_grouping_parens(node))
 }
 
 fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
@@ -1480,6 +1492,11 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     }
     if matches!(language, Language::C | Language::Cpp) {
         return c_parameter_count(node, def, source);
+    }
+    if language == Language::Ruby {
+        return node
+            .child_by_field_name("parameters")
+            .map_or(0, |params| count_param_items(params, def, language, source));
     }
     if matches!(
         node.kind(),
@@ -1717,7 +1734,10 @@ fn multi_name_parameter_count(node: Node<'_>, kinds: &[&str]) -> usize {
 }
 
 fn receiver_parameter(node: Node<'_>, language: Language, source: &str) -> bool {
-    if matches!(language, Language::Java | Language::CSharp) {
+    if matches!(
+        language,
+        Language::Java | Language::CSharp | Language::Ruby
+    ) {
         return node.kind() == "receiver_parameter";
     }
     let text = node_text(node, source).trim();
@@ -2383,6 +2403,7 @@ mod tests {
                 "csharp",
                 "c",
                 "cpp",
+                "ruby",
                 "svelte",
             ]
         );
@@ -3174,5 +3195,113 @@ int Box::out_of_line(int a, /* note */ int b) {
                 ("alt".into(), 3, 2, 3, 2),
             ]
         );
+    }
+
+    #[test]
+    fn ruby_modifiers_empty_bodies_pattern_matching_and_lambdas() {
+        let source = r#"
+class Box
+  def empty_with_default(x = (true ? 1 : 0))
+  end
+
+  def self.singleton(a, /* not ruby */ b = 1, *args, key: 2, **kwargs, &blk)
+    return a if b > 0
+  end
+
+  def bare_begin_vs_rescue(a, b)
+    x = begin
+      a + b
+    end
+    y = begin
+      x
+    rescue StandardError
+      0
+    end
+    y
+  end
+
+  def branch_break(a, b, flag, c, d, e)
+    (a && b) && (if flag then c && d else d && e end)
+  end
+
+  def lambdas
+    handler = ->(x, y = 1) { x > 0 ? x : y }
+    bare = -> { ->(a, b, c, d, e, f, g) { a } }
+    [handler, bare]
+  end
+end
+"#;
+        let source = source.replace("/* not ruby */", "# comment\n    ");
+        let units: Vec<_> = parse_source(Language::Ruby, &source)
+            .unwrap()
+            .functions
+            .into_iter()
+            .map(|u| (u.function, u.complexity, u.cognitive, u.depth, u.params, u.bool_ops))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                ("Box.empty_with_default".into(), 1, 0, 0, 1, 0),
+                ("Box.singleton".into(), 2, 1, 1, 6, 0),
+                ("Box.bare_begin_vs_rescue".into(), 2, 1, 1, 2, 0),
+                ("Box.branch_break".into(), 6, 5, 1, 6, 2),
+                ("Box.lambdas".into(), 1, 0, 0, 0, 0),
+                ("handler".into(), 2, 1, 0, 2, 0),
+                ("bare".into(), 1, 0, 0, 0, 0),
+                ("<anonymous>".into(), 1, 0, 0, 7, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn ruby_case_rescue_wildcard_and_lambda_bindings() {
+        let source = r#"
+def case_else_nested(x, flag)
+  case x
+  when 1 then 1
+  else
+    if flag then 2 else 3 end
+  end
+end
+
+def case_match_nested(x, flag)
+  case x
+  in 1
+    if flag then 1 end
+  in _
+    0
+  end
+end
+
+def rescue_and_multi_parens(flag)
+  a = (flag ? 1 : 0) rescue 0
+  b = 0 rescue (flag ? 1 : 0)
+  lazy ||= ->(x) { x }
+  grouped = (->(x) { x })
+  multi = (a; ->(x) { x })
+  [a, b, lazy, grouped, multi]
+end
+"#;
+        let units: Vec<_> = parse_source(Language::Ruby, source)
+            .unwrap()
+            .functions
+            .into_iter()
+            .map(|u| (u.function, u.complexity, u.cognitive, u.depth, u.bool_ops))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                ("case_else_nested".into(), 3, 4, 2, 0),
+                ("case_match_nested".into(), 3, 3, 2, 0),
+                ("rescue_and_multi_parens".into(), 6, 6, 0, 1),
+                ("lazy".into(), 1, 0, 0, 0),
+                ("grouped".into(), 1, 0, 0, 0),
+                ("<anonymous>".into(), 1, 0, 0, 0),
+            ]
+        );
+        let rust_tuple = parse_source(Language::Rust, "fn f() { let handlers = (|x: i32| x,); }")
+            .unwrap();
+        let names: Vec<_> = rust_tuple.functions.iter().map(|u| u.function.as_str()).collect();
+        assert_eq!(names, ["f", "<anonymous>"]);
     }
 }

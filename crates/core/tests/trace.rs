@@ -221,6 +221,15 @@ fn a_sequence_sits_at_its_operator() {
             (4, 11, "sequence &&"),
         ]
     );
+    let ruby = "def f(a, b, c)\n  (a &&\n    b) ||\n    c and false\nend\n";
+    assert_eq!(
+        positions(Language::Ruby, ruby),
+        [
+            (2, 6, "sequence &&"),
+            (3, 8, "sequence ||"),
+            (4, 7, "sequence and"),
+        ]
+    );
 }
 
 #[test]
@@ -240,6 +249,11 @@ fn a_logical_assignment_sits_at_its_operator() {
     assert_eq!(
         positions(Language::CSharp, csharp),
         [(4, 13, "sequence ??=")]
+    );
+    let ruby = "def f(a, b)\n  a ||=\n    b\n  a &&= b\nend\n";
+    assert_eq!(
+        positions(Language::Ruby, ruby),
+        [(2, 5, "sequence ||="), (4, 5, "sequence &&=")]
     );
 }
 
@@ -289,5 +303,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Cpp, cpp),
         [(2, 5, "if"), (4, 7, "else if"), (6, 7, "else")]
+    );
+    let ruby = "def f(a, b)\n  if a\n    1\n  elsif b\n    2\n  else\n    3\n  end\nend\n";
+    assert_eq!(
+        positions(Language::Ruby, ruby),
+        [(2, 3, "if"), (4, 3, "else if"), (6, 3, "else")]
     );
 }
