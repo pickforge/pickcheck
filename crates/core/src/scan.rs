@@ -679,7 +679,7 @@ where
     let mut chunks = thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers - 1);
         for _ in 1..workers {
-            let mut builder = thread::Builder::new().name("pickcheck-worker".to_owned());
+            let mut builder = thread::Builder::new().name("talanton-worker".to_owned());
             if let Some(size) = stack_size {
                 builder = builder.stack_size(size);
             }

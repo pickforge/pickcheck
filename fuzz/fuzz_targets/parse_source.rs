@@ -8,7 +8,7 @@ use std::{
 };
 
 use libfuzzer_sys::fuzz_target;
-use pickcheck_core::{Language, parse_source};
+use pickforge_talanton_core::{Language, parse_source};
 
 const LANGUAGES: [Language; 15] = [
     Language::JavaScript,
@@ -62,7 +62,7 @@ fn worker() -> &'static Mutex<Worker> {
         let (req_tx, req_rx) = mpsc::sync_channel::<(Language, String)>(0);
         let (resp_tx, resp_rx) = mpsc::sync_channel::<Result<(), Box<dyn Any + Send>>>(0);
         thread::Builder::new()
-            .name("pickcheck-fuzz-measure".to_owned())
+            .name("talanton-fuzz-measure".to_owned())
             .stack_size(MEASUREMENT_STACK)
             .spawn(move || {
                 while let Ok((language, source)) = req_rx.recv() {

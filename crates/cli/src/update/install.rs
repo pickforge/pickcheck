@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Asset, Context, DOWNLOAD_TIMEOUT, DOWNLOAD_URL, FROM_SOURCE, latest, net};
 
-const NPM_HINT: &str = "npm install --global @pickforge/pickcheck";
+const NPM_HINT: &str = "npm install --global @pickforge/talanton";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -31,14 +31,14 @@ pub(super) enum Outcome {
 impl Outcome {
     pub(super) fn line(&self) -> String {
         match self {
-            Outcome::Current(installed) => format!("pickcheck {installed} is up to date"),
+            Outcome::Current(installed) => format!("talanton {installed} is up to date"),
             Outcome::Updated {
                 from,
                 version,
                 previous,
             } => {
                 let mut line = format!(
-                    "updated pickcheck {from} to {version}; the previous binary is {}",
+                    "updated talanton {from} to {version}; the previous binary is {}",
                     previous.display()
                 );
                 if in_node_modules(previous) {
@@ -85,7 +85,7 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
     }
     let folder = binary.parent().context("the binary has no folder")?;
     let Some(_lock) = super::lock(lock).map_err(|_| cannot_write(folder))? else {
-        bail!("another pickcheck update is running");
+        bail!("another talanton update is running");
     };
     // Another update may have replaced the file after this process started.
     // The version on disk counts, so that update is never undone.
@@ -124,7 +124,7 @@ struct Staging(PathBuf);
 
 impl Staging {
     fn new(dir: &Path) -> Result<Self> {
-        let path = dir.join(format!(".pickcheck-update-{}", std::process::id()));
+        let path = dir.join(format!(".talanton-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -199,15 +199,25 @@ fn unpack(tar: &OsStr, archive: &Path, staging: &Path, target: &str) -> Result<P
         let needs = if zip { "" } else { " (it needs xz)" };
         bail!("cannot unpack the release with tar{needs}: {reason}");
     }
-    let binary = if zip {
-        dir.join("pickcheck.exe")
+    let candidates: [PathBuf; 4] = if zip {
+        [
+            dir.join("talanton.exe"),
+            dir.join(format!("pickforge-talanton-{target}")).join("talanton.exe"),
+            dir.join("pickcheck.exe"),
+            dir.join(format!("pickcheck-{target}")).join("pickcheck.exe"),
+        ]
     } else {
-        dir.join(format!("pickcheck-{target}")).join("pickcheck")
+        [
+            dir.join(format!("pickforge-talanton-{target}")).join("talanton"),
+            dir.join("talanton"),
+            dir.join(format!("pickcheck-{target}")).join("pickcheck"),
+            dir.join("pickcheck"),
+        ]
     };
-    let is_file = fs::symlink_metadata(&binary).is_ok_and(|metadata| metadata.is_file());
-    if !is_file {
-        bail!("the release archive has no pickcheck binary");
-    }
+    let binary = candidates
+        .into_iter()
+        .find(|path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
+        .ok_or_else(|| anyhow!("the release archive has no talanton binary"))?;
     Ok(binary)
 }
 
@@ -234,9 +244,10 @@ fn version_of(binary: &Path) -> std::io::Result<Option<Version>> {
     command.arg("--version").stdin(Stdio::null());
     let output = net::retry_busy(|| command.output())?;
     let printed = String::from_utf8_lossy(&output.stdout);
-    let version = printed
-        .trim()
-        .strip_prefix("pickcheck ")
+    let trimmed = printed.trim();
+    let version = trimmed
+        .strip_prefix("talanton ")
+        .or_else(|| trimmed.strip_prefix("pickcheck "))
         .filter(|_| output.status.success())
         .and_then(|text| Version::parse(text).ok());
     Ok(version)

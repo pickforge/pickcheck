@@ -78,7 +78,7 @@ fn unpack_refuses_an_archive_without_the_binary() {
     let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the release archive has no pickcheck binary"
+        "the release archive has no talanton binary"
     );
 }
 
@@ -131,7 +131,7 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
     fs::write(&file, "").unwrap();
     let error = Staging::new(&file).err().unwrap().to_string();
     assert!(error.starts_with("cannot write "), "{error}");
-    assert!(error.ends_with("npm install --global @pickforge/pickcheck"));
+    assert!(error.ends_with("npm install --global @pickforge/talanton"));
     let plain = dir.path().join("plain");
     fs::write(&plain, "").unwrap();
     let error = Staging::new(&plain).err().unwrap().to_string();
@@ -142,7 +142,7 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
 fn outcome_is_one_line_plus_a_note_for_npm() {
     assert_eq!(
         Outcome::Current(version("0.5.2")).line(),
-        "pickcheck 0.5.2 is up to date"
+        "talanton 0.5.2 is up to date"
     );
     let updated = |previous: &str| Outcome::Updated {
         from: version("0.5.0"),
@@ -151,7 +151,7 @@ fn outcome_is_one_line_plus_a_note_for_npm() {
     };
     assert_eq!(
         updated("bin/pickcheck.prev").line(),
-        "updated pickcheck 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
+        "updated talanton 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
     );
     let npm = updated("lib/node_modules/@pickforge/pickcheck/vendor/pickcheck.prev");
     assert!(npm.line().ends_with(
@@ -202,7 +202,7 @@ fn current_version_is_left_alone() {
     // A second update at the same time stops before any request.
     let held = super::super::lock(&lock).unwrap().unwrap();
     let error = install(&context(&fetch, "0.5.0"), &binary, &lock).unwrap_err();
-    assert_eq!(error.to_string(), "another pickcheck update is running");
+    assert_eq!(error.to_string(), "another talanton update is running");
     assert_eq!(server.requests(), 1);
     drop(held);
 }

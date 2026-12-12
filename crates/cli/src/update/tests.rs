@@ -182,11 +182,11 @@ fn latest_refuses_a_newer_release_it_cannot_trust() {
 fn windows_builds_are_zip_archives() {
     assert_eq!(
         archive_name("x86_64-pc-windows-msvc"),
-        "pickcheck-x86_64-pc-windows-msvc.zip"
+        "pickforge-talanton-x86_64-pc-windows-msvc.zip"
     );
     assert_eq!(
         archive_name("aarch64-apple-darwin"),
-        "pickcheck-aarch64-apple-darwin.tar.xz"
+        "pickforge-talanton-aarch64-apple-darwin.tar.xz"
     );
 }
 
@@ -198,11 +198,11 @@ fn check_reports_one_line() {
     let found = latest(&context, &context.current).unwrap();
     assert_eq!(
         check_line(&context.current, found.as_ref()),
-        "pickcheck 9.9.9 is available (this is 0.5.0); run 'pickcheck update'"
+        "talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'"
     );
     assert_eq!(
         check_line(&context.current, None),
-        "pickcheck 0.5.0 is up to date"
+        "talanton 0.5.0 is up to date"
     );
 }
 
@@ -250,7 +250,7 @@ fn notice_checks_and_speaks_at_most_once_a_day() {
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let context = context(&fetch, "0.5.0");
     let start = 1_000_000;
-    let line = "pickcheck 9.9.9 is available (this is 0.5.0); run 'pickcheck update'";
+    let line = "talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'";
 
     assert_eq!(
         daily_notice(&context, &path, start, true).as_deref(),
@@ -390,7 +390,7 @@ fn doctor_reports_the_saved_state() {
     state.latest = Some("9.9.9".into());
     assert_eq!(
         status(&context, false, &state),
-        "pickcheck 9.9.9 is available (this is 0.5.0); run 'pickcheck update'"
+        "talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'"
     );
     context.release = false;
     assert_eq!(

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use pickcheck_core::{
+use pickforge_talanton_core::{
     FileLimits, Increment, Language, LeftOutLines, Limits, MetricValues, SourceTrace, UnitTrace,
     Unmeasured, slash_path_lossy, trace_source,
 };

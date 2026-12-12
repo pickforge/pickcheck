@@ -34,7 +34,7 @@ pub const LEGACY_NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
 const STATE_FILE: &str = "update-check.json";
 /// Held while one process installs an update. The file is next to the binary,
 /// so the lock covers every user and every state directory.
-const UPDATE_LOCK: &str = ".pickcheck-update.lock";
+const UPDATE_LOCK: &str = ".talanton-update.lock";
 const DAY: u64 = 24 * 60 * 60;
 
 /// The daily check runs at the end of another command, so it gives up fast.
@@ -45,7 +45,7 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
 const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 
-const FROM_SOURCE: &str = "this pickcheck was built from source and does not update itself; \
+const FROM_SOURCE: &str = "this talanton was built from source and does not update itself; \
      build the new version or install a release";
 
 /// Downloads at most `limit` bytes from a URL within a timeout.
@@ -72,7 +72,7 @@ impl Context<'static> {
             current: current_version(),
             release: option_env!("TALANTON_RELEASE") == Some("1")
                 || option_env!("PICKCHECK_RELEASE") == Some("1"),
-            target: env!("PICKCHECK_TARGET"),
+            target: env!("TALANTON_TARGET"),
             manifest_timeout,
         }
     }
@@ -127,12 +127,12 @@ pub fn command(check_only: bool) -> Result<u8> {
 fn check_line(current: &Version, found: Option<&Release>) -> String {
     match found {
         Some(release) => available(&release.version, current),
-        None => format!("pickcheck {current} is up to date"),
+        None => format!("talanton {current} is up to date"),
     }
 }
 
 fn available(version: &Version, current: &Version) -> String {
-    format!("pickcheck {version} is available (this is {current}); run 'pickcheck update'")
+    format!("talanton {version} is available (this is {current}); run 'talanton update'")
 }
 
 /// Records the answer of an explicit check or update, so the daily check does
@@ -354,11 +354,18 @@ fn latest(context: &Context<'_>, current: &Version) -> Result<Option<Release>> {
     }
     let signature = (context.fetch)(&signature_url(&version), MAX_SIGNATURE_BYTES, timeout)?;
     verify(&bytes, &signature, context.key)?;
-    let name = archive_name(context.target);
-    let asset = manifest
+    let primary = archive_name(context.target);
+    let legacy = legacy_archive_name(context.target);
+    let (name, asset) = manifest
         .assets
-        .get(&name)
-        .cloned()
+        .get(&primary)
+        .map(|asset| (primary, asset.clone()))
+        .or_else(|| {
+            manifest
+                .assets
+                .get(&legacy)
+                .map(|asset| (legacy, asset.clone()))
+        })
         .with_context(|| format!("release {version} has no build for {}", context.target))?;
     if asset.size > MAX_ASSET_BYTES {
         bail!("the build in release {version} is too large");
@@ -377,6 +384,15 @@ fn signature_url(version: &Version) -> String {
 }
 
 fn archive_name(target: &str) -> String {
+    let extension = if target.contains("windows") {
+        "zip"
+    } else {
+        "tar.xz"
+    };
+    format!("pickforge-talanton-{target}.{extension}")
+}
+
+fn legacy_archive_name(target: &str) -> String {
     let extension = if target.contains("windows") {
         "zip"
     } else {

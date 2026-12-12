@@ -1803,7 +1803,7 @@ fn source_build_makes_no_update_check_and_refuses_to_update() {
     assert_eq!(update.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&update.stderr).trim_end(),
-        "error: this pickcheck was built from source and does not update itself; \
+        "error: this talanton was built from source and does not update itself; \
          build the new version or install a release"
     );
 }
@@ -2054,7 +2054,10 @@ fn check_format_sarif_reports_rules_levels_baseline_and_slash_uris() {
         "https://json.schemastore.org/sarif-2.1.0.json"
     );
     assert_eq!(clean_json["version"], "2.1.0");
-    assert_eq!(clean_json["runs"][0]["tool"]["driver"]["name"], "PickCheck");
+    assert_eq!(
+        clean_json["runs"][0]["tool"]["driver"]["name"],
+        "Pickforge Talanton"
+    );
     assert_eq!(
         clean_json["runs"][0]["tool"]["driver"]["rules"]
             .as_array()
@@ -2107,7 +2110,7 @@ fn check_format_sarif_reports_rules_levels_baseline_and_slash_uris() {
         .iter()
         .find(|item| item["properties"]["function"] == "legacy")
         .unwrap();
-    assert_eq!(legacy["ruleId"], "pickcheck/params");
+    assert_eq!(legacy["ruleId"], "talanton/params");
     assert_eq!(legacy["level"], "warning");
     assert_eq!(legacy["properties"]["status"], "unchanged");
     assert_eq!(legacy["properties"]["base_metrics"]["params"], 2);
@@ -2124,7 +2127,7 @@ fn check_format_sarif_reports_rules_levels_baseline_and_slash_uris() {
         .iter()
         .find(|item| item["properties"]["function"] == "added")
         .unwrap();
-    assert_eq!(added["ruleId"], "pickcheck/params");
+    assert_eq!(added["ruleId"], "talanton/params");
     assert_eq!(added["level"], "error");
     assert_eq!(added["properties"]["status"], "new");
     assert!(added["properties"]["base_metrics"].is_null());
@@ -2549,5 +2552,78 @@ fn scan_emits_dual_config_note_and_tracks_talanton_config_diff() {
     assert!(
         stderr.contains("both .talanton.json and .pickcheck.json exist"),
         "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn talanton_primary_binary_and_pickcheck_alias_share_cli_and_keep_hooks_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("bad.js"),
+        "function bad(a, b, c, d, e, f, g) { return a; }\n",
+    )
+    .unwrap();
+
+    let talanton_ver = Command::new(env!("CARGO_BIN_EXE_talanton"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(talanton_ver.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&talanton_ver.stdout).trim(),
+        format!("talanton {}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let pickcheck_ver = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(pickcheck_ver.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&pickcheck_ver.stdout).trim(),
+        format!("pickcheck {}", env!("CARGO_PKG_VERSION"))
+    );
+
+    let talanton_summary = Command::new(env!("CARGO_BIN_EXE_talanton"))
+        .current_dir(root)
+        .args(["check", "--summary", "bad.js"])
+        .output()
+        .unwrap();
+    assert_eq!(talanton_summary.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&talanton_summary.stdout)
+            .ends_with("DETAILS talanton check --verbose <file>\n")
+    );
+
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "cwd": root,
+        "tool_name": "Edit",
+        "tool_input": {"file_path": root.join("bad.js")}
+    })
+    .to_string();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+        .args(["hook", "claude"])
+        .env("TALANTON_HOME", state.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let hook = child.wait_with_output().unwrap();
+    assert!(hook.status.success());
+    assert!(String::from_utf8_lossy(&hook.stdout).contains("\"decision\":\"block\""));
+    assert!(
+        String::from_utf8_lossy(&hook.stderr).is_empty(),
+        "pickcheck hook stderr must stay silent: {}",
+        String::from_utf8_lossy(&hook.stderr)
     );
 }

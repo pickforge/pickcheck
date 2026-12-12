@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use pickcheck_core::{
+use pickforge_talanton_core::{
     BaseReads, ChangedFiles, CommitConfigs, Config, DiffStatus, LEGACY_REPO_CONFIG, LineRange,
     Pathspec, REPO_CONFIG, Repository, ScanOptions, ScanResult, changed_config_name,
     config_changed, diff_spans, diff_status, is_plainly_tracked, load_config, load_config_at,
@@ -91,25 +91,25 @@ enum Event {
     Stop,
 }
 
-pub fn run(harness: Harness) -> Result<u8> {
+pub fn run(harness: Harness, program: &'static str) -> Result<u8> {
     let mut input = String::new();
     io::stdin()
         .read_to_string(&mut input)
         .context("cannot read hook input")?;
     let input: HookInput = serde_json::from_str(&input).context("invalid hook JSON")?;
-    handle(harness, &input)
+    handle(harness, &input, program)
 }
 
-fn handle(harness: Harness, input: &HookInput) -> Result<u8> {
+fn handle(harness: Harness, input: &HookInput, program: &'static str) -> Result<u8> {
     let cwd = working_directory(input);
     match classify(harness, input) {
         Event::Ignore => {
             record_only(input, &cwd);
             Ok(0)
         }
-        Event::File(path) => report_post_edit(harness, input, &cwd, path),
-        Event::Changed => report_changed(harness, input, &cwd, false),
-        Event::Stop => report_changed(harness, input, &cwd, true),
+        Event::File(path) => report_post_edit(harness, input, &cwd, path, program),
+        Event::Changed => report_changed(harness, input, &cwd, false, program),
+        Event::Stop => report_changed(harness, input, &cwd, true, program),
     }
 }
 
@@ -302,7 +302,13 @@ impl Gate {
     }
 
     /// The feedback for `result`, or `None` when no violation blocks.
-    fn feedback(&self, cwd: &Path, result: &ScanResult, side: Side) -> Result<Option<String>> {
+    fn feedback(
+        &self,
+        cwd: &Path,
+        result: &ScanResult,
+        side: Side,
+        program: &str,
+    ) -> Result<Option<String>> {
         if result.violations.is_empty() {
             return Ok(None);
         }
@@ -338,7 +344,7 @@ impl Gate {
             .chain(scan_notes)
             .map(|note| format!("note: {note}\n"));
         Ok(Some(
-            notes.collect::<String>() + &report::summary(result, scope),
+            notes.collect::<String>() + &report::summary_for(result, scope, program),
         ))
     }
 }
@@ -408,11 +414,17 @@ fn record_only(input: &HookInput, cwd: &Path) {
     }
 }
 
-fn report_post_edit(harness: Harness, input: &HookInput, cwd: &Path, path: PathBuf) -> Result<u8> {
+fn report_post_edit(
+    harness: Harness,
+    input: &HookInput,
+    cwd: &Path,
+    path: PathBuf,
+    program: &'static str,
+) -> Result<u8> {
     let session = post_edit_gate(input, cwd, &path);
     let paths = [path];
     let plain = || Ok(Gate::new(Mode::Paths));
-    let outcome = Outcome::of(session, plain, cwd, &paths, false)?;
+    let outcome = Outcome::of(session, plain, cwd, &paths, false, program)?;
     outcome.note_state();
     match outcome.report {
         Some(report) => emit_feedback(harness, &report, false),
@@ -424,7 +436,13 @@ fn report_post_edit(harness: Harness, input: &HookInput, cwd: &Path, path: PathB
 }
 
 /// `Stop`, and an edit event that names no file.
-fn report_changed(harness: Harness, input: &HookInput, cwd: &Path, stop: bool) -> Result<u8> {
+fn report_changed(
+    harness: Harness,
+    input: &HookInput,
+    cwd: &Path,
+    stop: bool,
+    program: &'static str,
+) -> Result<u8> {
     let Some(repo) = repository(cwd)? else {
         eprintln!(
             "note: hook skipped: {} is not inside a Git repository with HEAD",
@@ -435,7 +453,7 @@ fn report_changed(harness: Harness, input: &HookInput, cwd: &Path, stop: bool) -
     let snapshot = Snapshot::read(repo)?;
     let session = changed_gate(input, cwd, &snapshot);
     let head = || Ok(Gate::new(Mode::Head(snapshot.clone().head_changes()?)));
-    let outcome = Outcome::of(session, head, cwd, &[], stop)?;
+    let outcome = Outcome::of(session, head, cwd, &[], stop, program)?;
     let Some(report) = &outcome.report else {
         let code = pass(input, stop)?;
         outcome.note_state();
@@ -492,8 +510,9 @@ impl Outcome {
         cwd: &Path,
         paths: &[PathBuf],
         stop: bool,
+        program: &'static str,
     ) -> Result<Self> {
-        let scan = |gate| Self::scan(gate, cwd, paths, stop);
+        let scan = |gate| Self::scan(gate, cwd, paths, stop, program);
         let session = session.and_then(|gate| gate.map(scan).transpose());
         let failure = match session {
             Ok(Some(outcome)) => return Ok(outcome),
@@ -528,12 +547,18 @@ impl Outcome {
     /// Scans with the gate's configs. When a session config differs from the
     /// base and that scan does not block, scans again with the working-tree
     /// configs, which then give the block reason.
-    fn scan(gate: Gate, cwd: &Path, paths: &[PathBuf], stop: bool) -> Result<Self> {
+    fn scan(
+        gate: Gate,
+        cwd: &Path,
+        paths: &[PathBuf],
+        stop: bool,
+        program: &'static str,
+    ) -> Result<Self> {
         let mut result = gate.scan(cwd, paths, Side::Base)?;
-        let mut report = gate.feedback(cwd, &result, Side::Base)?;
+        let mut report = gate.feedback(cwd, &result, Side::Base, program)?;
         if report.is_none() && gate.compares_configs() {
             let working = gate.scan(cwd, paths, Side::WorkingTree)?;
-            report = gate.feedback(cwd, &working, Side::WorkingTree)?;
+            report = gate.feedback(cwd, &working, Side::WorkingTree, program)?;
             for item in working.unverified {
                 if !result.unverified.contains(&item) {
                     result.unverified.push(item);
