@@ -225,10 +225,17 @@ pub struct CommitConfigs {
     /// The working-tree config bytes read once when `read` ran, so a single
     /// hook event never observes two states of a rewritten config.
     working: BTreeMap<PathBuf, (&'static str, TreeFile)>,
+    /// Repo-relative directories where both `.talanton.json` and `.pickcheck.json`
+    /// exist in the active snapshot (`entries`).
+    dual_dirs: BTreeSet<PathBuf>,
+    /// Same dual-config directories captured for `working`.
+    working_dual_dirs: BTreeSet<PathBuf>,
     /// Snapshot of the user config (`config.json`) when `read` ran.
     user_config: Option<(PathBuf, TreeFile)>,
     /// Snapshot of the nearest repo config above `repo_root` when `read` ran.
     parent_config: Option<(PathBuf, TreeFile)>,
+    /// Parent directory above `repo_root` that holds both repo configs, if any.
+    parent_dual_dir: Option<PathBuf>,
     differs: bool,
     changed_name: &'static str,
 }
@@ -293,24 +300,39 @@ impl CommitConfigs {
         let mut files = files_at(repo_root, commit, &paths)?.into_iter();
         let mut entries = BTreeMap::new();
         let mut working = BTreeMap::new();
+        let mut dual_dirs = BTreeSet::new();
+        let mut working_dual_dirs = BTreeSet::new();
         for directory in &directories {
             let primary = files.next().unwrap_or(TreeFile::Missing);
             let legacy = files.next().unwrap_or(TreeFile::Missing);
+            if !matches!(primary, TreeFile::Missing) && !matches!(legacy, TreeFile::Missing) {
+                dual_dirs.insert(directory.to_path_buf());
+            }
             entries.insert(directory.to_path_buf(), pick_dir_entry(primary, legacy));
-            working.insert(
-                directory.to_path_buf(),
-                read_working_dir_entry(&repo_root.join(directory)),
-            );
+            let disk_dir = repo_root.join(directory);
+            if has_both_repo_configs(&disk_dir) {
+                working_dual_dirs.insert(directory.to_path_buf());
+            }
+            working.insert(directory.to_path_buf(), read_working_dir_entry(&disk_dir));
         }
         let user_config = snapshot_optional(user_config_path());
-        let parent_config = snapshot_optional(repo_root.parent().and_then(nearest_repo_config));
+        let parent_path = repo_root.parent().and_then(nearest_repo_config);
+        let parent_dual_dir = parent_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|dir| has_both_repo_configs(dir))
+            .map(Path::to_path_buf);
+        let parent_config = snapshot_optional(parent_path);
         let mut configs = Self {
             repo_root: repo_root.to_path_buf(),
             commit: Some(commit.to_owned()),
             entries,
             working,
+            dual_dirs,
+            working_dual_dirs,
             user_config,
             parent_config,
+            parent_dual_dir,
             differs: false,
             changed_name: REPO_CONFIG,
         };
@@ -330,8 +352,12 @@ impl CommitConfigs {
 
     /// The repo config filename (`.talanton.json` or `.pickcheck.json`) that
     /// differed when `differs_from_working_tree()` is true.
-    pub fn changed_config_name(&self) -> &'static str {
-        self.changed_name
+    pub fn changed_config_name(&self) -> Option<&'static str> {
+        self.differs.then_some(self.changed_name)
+    }
+
+    pub(crate) fn has_dual_config(&self, relative: &Path) -> bool {
+        self.dual_dirs.contains(relative)
     }
 
     /// Whether this holds an in-memory snapshot of working-tree configs rather
@@ -349,8 +375,11 @@ impl CommitConfigs {
             commit: None,
             entries: self.working.clone(),
             working: BTreeMap::new(),
+            dual_dirs: self.working_dual_dirs.clone(),
+            working_dual_dirs: BTreeSet::new(),
             user_config: self.user_config.clone(),
             parent_config: self.parent_config.clone(),
+            parent_dual_dir: self.parent_dual_dir.clone(),
             differs: false,
             changed_name: self.changed_name,
         }
@@ -576,8 +605,18 @@ impl<'a> ConfigCache<'a> {
             && dir.starts_with(&configs.repo_root)
         {
             let source = match configs.nearest_dir(dir)? {
-                Some(relative) => ConfigSource::Commit(relative),
-                None if configs.parent_config.is_some() => ConfigSource::ParentSnapshot,
+                Some(relative) => {
+                    if configs.has_dual_config(&relative) {
+                        self.dual_config_dirs.insert(configs.repo_root.join(&relative));
+                    }
+                    ConfigSource::Commit(relative)
+                }
+                None if configs.parent_config.is_some() => {
+                    if let Some(parent_dir) = &configs.parent_dual_dir {
+                        self.dual_config_dirs.insert(parent_dir.clone());
+                    }
+                    ConfigSource::ParentSnapshot
+                }
                 None => ConfigSource::None,
             };
             let resolved = self.resolve_source(&source)?;
@@ -1533,7 +1572,7 @@ mod tests {
         fs::write(root.join(REPO_CONFIG), r#"{"limits":{"depth":9}}"#).unwrap();
         let configs = CommitConfigs::read(&root, &base, std::slice::from_ref(&root)).unwrap();
         assert!(configs.differs_from_working_tree());
-        assert_eq!(configs.changed_config_name(), REPO_CONFIG);
+        assert_eq!(configs.changed_config_name(), Some(REPO_CONFIG));
         assert_eq!(load_config_at(&root, &configs).unwrap().config.limits.depth, Some(1));
         assert_eq!(
             load_config_at(&root, &configs.working_snapshot())

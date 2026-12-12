@@ -174,7 +174,10 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
     {
         result.notes.push(format!(
             "{} changed in this diff; the config comes from {}",
-            configs.changed_config_name(),
+            configs
+                .changed_config_name()
+                .or_else(|| options.changed.and_then(changed_config_name))
+                .unwrap_or(crate::config::REPO_CONFIG),
             configs.commit()
         ));
     } else if let Some(name) = options.changed.and_then(changed_config_name) {

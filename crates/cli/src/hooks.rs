@@ -229,7 +229,7 @@ fn working_tree_note(mode: &Mode) -> String {
         Mode::Session(session) => session
             .configs
             .as_ref()
-            .map(CommitConfigs::changed_config_name)
+            .and_then(CommitConfigs::changed_config_name)
             .or_else(|| changed_config_name(&session.changes))
             .unwrap_or(REPO_CONFIG),
         _ => REPO_CONFIG,

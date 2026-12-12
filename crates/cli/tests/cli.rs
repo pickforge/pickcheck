@@ -6,7 +6,11 @@ use std::{
 };
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pickcheck"));
+    command
+        .env_remove("TALANTON_HOME")
+        .env_remove("PICKCHECK_HOME");
+    command
 }
 
 #[test]
@@ -891,6 +895,7 @@ fn hook_notes_ignore_an_unwritable_stderr() {
         command
     };
     let mut child = command
+        .env("TALANTON_HOME", state.path())
         .env("PICKCHECK_HOME", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1775,8 +1780,10 @@ fn source_build_makes_no_update_check_and_refuses_to_update() {
     let run = |args: &[&str]| {
         binary()
             .current_dir(dir.path())
+            .env("TALANTON_HOME", home.path())
             .env("PICKCHECK_HOME", home.path())
             .env_remove("CI")
+            .env_remove("TALANTON_NO_UPDATE_CHECK")
             .env_remove("PICKCHECK_NO_UPDATE_CHECK")
             .args(args)
             .output()
