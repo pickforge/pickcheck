@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use pickcheck_core::{
     BaseReads, CONFIG_CHANGED_NOTE, ChangedFiles, CommitConfigs, Config, DiffStatus, LineRange,
     Pathspec, Repository, ScanOptions, ScanResult, config_changed, diff_spans, diff_status,
-    is_plainly_tracked, load_config, load_config_at, merge_base_with_head, physical, repository,
-    resolve_path, scan, unmerged_files, untracked_files,
+    is_plainly_tracked, load_config, load_config_at, merge_base_with_head, physical,
+    plainly_tracked_files, repository, resolve_path, scan, unmerged_files, untracked_files,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -198,14 +198,20 @@ enum Mode {
     Head(ChangedFiles),
     /// The session's diff since `base`, compared with `base`, where only
     /// `hook.fail_on` statuses block.
-    Session {
-        changes: ChangedFiles,
-        base: String,
-        /// Set when a `.pickcheck.json` differs from `base`: the gate then
-        /// scans with the configs of `base` and with those of the working
-        /// tree, and blocks when either scan blocks.
-        configs: Option<CommitConfigs>,
-    },
+    Session(Box<SessionMode>),
+}
+
+struct SessionMode {
+    changes: ChangedFiles,
+    base: String,
+    /// In-memory snapshot of the repository's working-tree configs read once
+    /// for this event, so a concurrent rewrite never splits one event across
+    /// two config states. `None` when no file is checked.
+    working_configs: Option<CommitConfigs>,
+    /// Set when a `.pickcheck.json` differs from `base`: the gate then scans
+    /// with the configs of `base` and with `working_configs`, and blocks when
+    /// either scan blocks.
+    configs: Option<CommitConfigs>,
 }
 
 /// The configs of a scan: from the base commit when a session config
@@ -237,11 +243,15 @@ impl Gate {
         let (changed, commit_configs) = match &self.mode {
             Mode::Paths => (None, None),
             Mode::Head(changes) => (Some(changes), None),
-            Mode::Session {
-                changes, configs, ..
-            } => (
-                Some(changes),
-                configs.as_ref().filter(|_| side == Side::Base),
+            Mode::Session(session) => (
+                Some(&session.changes),
+                match side {
+                    Side::Base => session
+                        .configs
+                        .as_ref()
+                        .or(session.working_configs.as_ref()),
+                    Side::WorkingTree => session.working_configs.as_ref(),
+                },
             ),
         };
         scan(&ScanOptions {
@@ -256,25 +266,21 @@ impl Gate {
     /// Whether a session config differs from the base, so the gate scans
     /// with the configs of both sides.
     fn compares_configs(&self) -> bool {
-        matches!(
-            self.mode,
-            Mode::Session {
-                configs: Some(_),
-                ..
-            }
-        )
+        matches!(&self.mode, Mode::Session(session) if session.configs.is_some())
     }
 
     fn config(&self, cwd: &Path, side: Side) -> Result<Config> {
-        let resolution = match (&self.mode, side) {
-            (
-                Mode::Session {
-                    configs: Some(configs),
-                    ..
-                },
-                Side::Base,
-            ) => load_config_at(cwd, configs)?,
-            _ => load_config(cwd, None)?,
+        let snapshot = match (&self.mode, side) {
+            (Mode::Session(session), Side::Base) => session
+                .configs
+                .as_ref()
+                .or(session.working_configs.as_ref()),
+            (Mode::Session(session), Side::WorkingTree) => session.working_configs.as_ref(),
+            _ => None,
+        };
+        let resolution = match snapshot {
+            Some(configs) => load_config_at(cwd, configs)?,
+            None => load_config(cwd, None)?,
         };
         Ok(resolution.config)
     }
@@ -285,15 +291,15 @@ impl Gate {
             return Ok(None);
         }
         let fail_on = match self.mode {
-            Mode::Session { .. } => self.config(cwd, side)?.hook.fail_on,
+            Mode::Session(_) => self.config(cwd, side)?.hook.fail_on,
             _ => Vec::new(),
         };
         let (scope, scan_notes) = match &self.mode {
             Mode::Paths => (Scope::Paths, &[][..]),
             Mode::Head(_) => (Scope::Changed, &[][..]),
-            Mode::Session { base, .. } => (
+            Mode::Session(session) => (
                 Scope::Base {
-                    base,
+                    base: &session.base,
                     fail_on: Some(&fail_on),
                 },
                 result.notes.as_slice(),
@@ -387,6 +393,7 @@ fn report_post_edit(harness: Harness, input: &HookInput, cwd: &Path, path: PathB
     let paths = [path];
     let plain = || Ok(Gate::new(Mode::Paths));
     let outcome = Outcome::of(session, plain, cwd, &paths, false)?;
+    outcome.note_state();
     match outcome.report {
         Some(report) => emit_feedback(harness, &report, false),
         None => {
@@ -410,13 +417,18 @@ fn report_changed(harness: Harness, input: &HookInput, cwd: &Path, stop: bool) -
     let head = || Ok(Gate::new(Mode::Head(snapshot.clone().head_changes()?)));
     let outcome = Outcome::of(session, head, cwd, &[], stop)?;
     let Some(report) = &outcome.report else {
+        let code = pass(input, stop)?;
+        outcome.note_state();
         outcome.note_pass();
-        return pass(input, stop);
+        return Ok(code);
     };
     let Some(max) = outcome.max_blocks.filter(|_| stop) else {
+        outcome.note_state();
         return emit_feedback(harness, report, false);
     };
-    if increment_counter(&input.session_id)? > max {
+    let exceeded = increment_counter(&input.session_id)? > max;
+    outcome.note_state();
+    if exceeded {
         eprintln!("UNRESOLVED\n{report}");
         return Ok(0);
     }
@@ -442,6 +454,9 @@ struct Outcome {
     report: Option<String>,
     /// The loop guard limit of a `Stop` that blocks.
     max_blocks: Option<usize>,
+    /// Deferred note for a session-state fallback, printed only after the
+    /// hook's fallible steps (including loop-counter updates) succeed.
+    state_note: Option<String>,
 }
 
 impl Outcome {
@@ -465,11 +480,19 @@ impl Outcome {
             Ok(None) => None,
             Err(error) => Some(error),
         };
-        let outcome = scan(plain()?)?;
-        if let Some(error) = failure {
-            note_without_session(&error);
-        }
+        let mut outcome = scan(plain()?)?;
+        outcome.state_note = failure.map(|error| {
+            format!(
+                "note: hook session state unavailable, the hook runs without a session: {error:#}\n"
+            )
+        });
         Ok(outcome)
+    }
+
+    fn note_state(&self) {
+        if let Some(text) = &self.state_note {
+            note(text);
+        }
     }
 
     /// Writes the notes of a run that does not block to stderr: the gate's
@@ -508,6 +531,7 @@ impl Outcome {
             result,
             report,
             max_blocks,
+            state_note: None,
         })
     }
 }
@@ -588,20 +612,22 @@ fn session_gate(
     };
     changes.spans.retain(|path, _| kept(path));
     changes.untracked.retain(kept);
-    if let Some(edited) = edited {
-        add_edited_outside_diff(&mut changes, edited);
+    match edited {
+        Some(edited) => add_edited_outside_diff(&mut changes, edited),
+        None => add_recorded_outside_diff(&mut changes, session)?,
     }
     check_links_whole(&mut changes);
     keep_only_files(&mut changes);
-    let configs = base_configs(cwd, &changes, &base, edited)?;
+    let (configs, working_configs) = session_configs(cwd, &changes, &base, edited)?;
     if configs.is_some() {
         changes.base_reads = Some(BaseReads::default());
     }
-    Ok(Gate::new(Mode::Session {
+    Ok(Gate::new(Mode::Session(Box::new(SessionMode {
         changes,
         base,
+        working_configs,
         configs,
-    }))
+    }))))
 }
 
 /// Moves every file with a post-image that is a symbolic link on disk to the
@@ -634,15 +660,17 @@ fn keep_only_files(changes: &mut ChangedFiles) {
     changes.untracked.retain(is_file);
 }
 
-/// The configs of `base` when the config of a checked file or of `cwd`
-/// differs from it, or when the diff changes any config. `None` also when
-/// no file is checked.
-fn base_configs(
+/// Returns `(base_configs, working_snapshot)`. `base_configs` is `Some` when
+/// any config reached by a checked file or `cwd` differs from `base`, or when
+/// the diff changes any `.pickcheck.json`. `working_snapshot` captures the
+/// working-tree configs read once for this event so a mid-event rewrite never
+/// splits one event across two states. Both are `None` when no file is checked.
+fn session_configs(
     cwd: &Path,
     changes: &ChangedFiles,
     base: &str,
     edited: Option<&Path>,
-) -> Result<Option<CommitConfigs>> {
+) -> Result<(Option<CommitConfigs>, Option<CommitConfigs>)> {
     let root = &changes.repo_root;
     let checked = match edited {
         Some(edited) => vec![edited]
@@ -662,13 +690,37 @@ fn base_configs(
         .map(|path| root.join(path))
         .collect::<Vec<_>>();
     if checked.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let mut starts = vec![cwd.to_path_buf()];
     starts.extend(checked);
     let configs = CommitConfigs::read(root, base, &starts)?;
+    let working = configs.working_snapshot();
     let changed = config_changed(changes) || configs.differs_from_working_tree();
-    Ok(changed.then_some(configs))
+    Ok((changed.then_some(configs), Some(working)))
+}
+
+/// Adds any regular tracked file recorded by the session that is absent from
+/// `changes` (for example, when a clean filter in `.git/config` hides a file
+/// from `Stop`'s diff), comparing it against its base with empty hunks.
+fn add_recorded_outside_diff(changes: &mut ChangedFiles, session: &Session) -> Result<()> {
+    let root = &changes.repo_root;
+    let missing = session
+        .files()
+        .filter(|path| {
+            !in_diff(changes, path)
+                && fs::symlink_metadata(root.join(path))
+                    .is_ok_and(|meta| meta.file_type().is_file())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for path in plainly_tracked_files(root, &missing)? {
+        changes.spans.insert(path, Vec::new());
+    }
+    Ok(())
 }
 
 /// Adds `edited` when it exists and is in no diff. A plainly tracked file is

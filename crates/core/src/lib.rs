@@ -20,7 +20,8 @@ pub use config::{
 pub use diff::{
     BaseBlob, BaseReads, ChangedFiles, DiffStatus, LineRange, Pathspec, Repository, base_blob,
     changed_files, changed_files_since, diff_spans, diff_status, is_plainly_tracked,
-    merge_base_with_head, parse_diff_hunks, physical, repository, unmerged_files, untracked_files,
+    merge_base_with_head, parse_diff_hunks, physical, plainly_tracked_files, repository,
+    unmerged_files, untracked_files,
 };
 pub use explain::{LeftOutLines, SourceTrace, UnitTrace, trace_source};
 pub use language::{

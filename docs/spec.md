@@ -1167,8 +1167,14 @@ no touched unit, and only its `new`, `worsened`, and `unmatched` violations
 remain (see Status). A file that Git ignores, a file of a nested repository or a
 submodule, a skip-worktree or assume-unchanged entry, and a symbolic link are
 therefore checked whole. So is any file when that `ls-files` fails. A file
-outside the diff that the event does not edit is never checked, and `Stop`
-checks only the files in the diff.
+outside the diff that the event does not edit is never checked on
+`PostToolUse`. On `Stop`, any regular file the session recorded that is missing
+from the diff is checked with `git ls-files --stage -v` (in bounded chunks);
+those that are plainly tracked (`H`, mode `100644` or `100755`, single stage-0
+entry) are added to the compared set with empty hunks so a clean filter in
+`.git/config` cannot hide them from `Stop`, while ignored, nested-repository,
+submodule, symlink, `skip-worktree`, and `assume-unchanged` files outside the
+diff remain excluded from `Stop`.
 
 Git commands. One event runs no Git command twice with the same arguments,
 unless a session failure makes it run the gate without a session too.
@@ -1184,18 +1190,22 @@ hunks come from one `diff --unified=0 --text` from the base. Violating files,
 whether in a unit that a hunk touches or not, read their base content in a
 batch with one `ls-tree` (chunked past 100 paths or 16 KiB) and one
 `cat-file --batch`. An edited file that exists
-and is in no diff adds one `ls-files --stage`. When at least one file is checked, one `cat-file --batch
---follow-symlinks` reads the base config of every directory from each checked
-file and from `cwd` up to the root, which serves both the comparison and the
-base config. Its request is line-based, so the config paths that hold a
-newline are first resolved by one `ls-tree -t` that takes them and their
-directories as arguments; the batch then reads such a config by its object
-name. A link on such a path cannot be read (see Config). The second scan of a config change reads each base content
-that the first scan read from memory. A post-edit or `Stop` event with
-violating files therefore runs at most 9 commands, 10 when the edited file is
-in no diff (plus extra `ls-tree` chunks only past 100 violating files). A config change adds at most 2 when files violate in
-the second scan alone, a config path with a newline adds 1, and an operation
-in progress adds 1.
+and is in no diff adds one `ls-files --stage`, and on `Stop` recorded regular
+files missing from the diff add one batched `ls-files --stage` (chunked past
+100 paths or 16 KiB). When at least one file is checked, one `cat-file --batch
+--follow-symlinks` (with `-Z` NUL-delimited framing when any path contains a
+newline) reads the base config of every directory from each checked file and
+from `cwd` up to the root, which serves both the comparison and the base
+config. Working-tree configs reached by the event — together with the inherited
+user config and any `.pickcheck.json` above the repository root — are
+snapshotted once in memory alongside the comparison so a mid-event rewrite
+never splits one event across two config states. The second scan of a config
+change reads each base content that the first scan read from memory. A
+post-edit or `Stop` event with violating files therefore runs at most 9
+commands, 10 when an edited file or a recorded `Stop` file is in no diff (plus
+extra `ls-tree` or `ls-files` chunks only past 100 paths or 16 KiB). A config
+change adds at most 2 when files violate in the second scan alone, and an
+operation in progress adds 1.
 
 Status. Every violation in the set is compared with the base, as under
 `--base`. Hunks can miss changed lines, for example under an encoding
@@ -1307,19 +1317,18 @@ can close this by sending shell tool events to the hook, because every event
 records the changed files. An agent that can write to the state directory can
 replace its own anchor, and with it the base of its session. An agent that
 changes Git's own configuration, for example with a clean filter in
-`.git/config`, can change what Git reports as a diff. `Stop` can then miss a
-file that such a configuration hides from the diff, while the edit event
-still checks the edited file. A config that is a link inside a directory
-whose name has a newline cannot be read from the base; the session then
-falls back with the state note. A base config that is committed under
-another spelling than `.pickcheck.json` is not a config for the base
-lookup. A config that another
-process rewrites while one hook event runs can be read in two states by that
-event; the next event sees the change. Pruning a session that has been idle
-for 30 days can race with that session's next event, which then starts the
-session with a new anchor. A unit whose text a checkout rewrites, as the
-`ident` attribute does, finds no base unit by its text; it then pairs as
-under `--base`. Git decides which lines a hunk adds and removes. When a
+`.git/config`, can hide a file from the diff; `Stop` still checks recorded
+plainly tracked regular files (stage-0 `H`, mode `100644`/`100755`) missing
+from the diff, so only unrecorded files changed outside edit hooks — or
+`skip-worktree`, `assume-unchanged`, ignored, submodule, nested-repository,
+and symlink files outside the diff — are not checked by `Stop` (while edit
+events still check them whole). A base config that
+is committed under another spelling than `.pickcheck.json` is not a config
+for the base lookup. Pruning a session that has been idle for 30 days can
+race with that session's next event, which then starts the session with a new
+anchor. A unit whose text a checkout rewrites, as the `ident` attribute does,
+finds no base unit by its text; it then pairs as under `--base`. A changed
+file that cannot be measured writes a stderr note and does not block `Stop`. Git decides which lines a hunk adds and removes. When a
 unit with the old text of an edited unit stays elsewhere in the file, Git
 can show the edited unit as added lines, and an edited `<anonymous>` unit is
 then `new`. A unit that moves with its text is `new` when the hunk that
