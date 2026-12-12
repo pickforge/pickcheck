@@ -61,6 +61,7 @@ pickcheck check --changed --verbose src/auth.ts # details for one failing file
 pickcheck check --base origin/main              # everything since the branch forked
 pickcheck check --base origin/main --fail-on new,worsened,unmatched  # fail only on new or worse debt
 pickcheck check --format json .                 # machine-readable report
+pickcheck check --format sarif --base origin/main  # SARIF 2.1.0 for GitHub Code Scanning
 pickcheck explain src/auth.ts:42                # where one function's cognitive score comes from
 pickcheck tests --base origin/main              # test lines per source line, against the merge base
 pickcheck doctor --coverage                     # config chain, grammars, unclassified syntax
@@ -76,6 +77,38 @@ the merge base and gets a status (`new`, `worsened`, `unmatched`, `improved`,
 `unchanged`); `--fail-on` limits which statuses fail, and the rest print as
 `WARN`.
 Explicit paths remain detailed by default; `--summary` makes them compact.
+
+### GitHub Action
+
+Run the same pull request gate in GitHub Actions and annotate violations inline
+through Code Scanning:
+
+```yaml
+name: PickCheck
+
+on:
+  pull_request:
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+jobs:
+  complexity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pickforge/pickcheck@v0.6.0
+```
+
+`fetch-depth: 0` is required so Git can resolve the pull request merge base.
+The action installs a pinned, SHA-256-verified release binary, runs
+`pickcheck check --base <pr-base> --fail-on new,worsened,unmatched --format sarif`,
+uploads the SARIF 2.1.0 report, and exits with PickCheck's exit code. Set
+`upload-sarif: 'false'` if you only want the SARIF file without Code Scanning.
 
 ### Hooks
 

@@ -1,0 +1,89 @@
+name: PickCheck
+description: Gate pull requests on function complexity with PickCheck and SARIF 2.1.0 annotations
+author: Pickforge
+
+inputs:
+  version:
+    description: Pinned PickCheck release version to install (without leading 'v').
+    required: false
+    default: '0.6.0'
+  sha256:
+    description: Optional expected SHA-256 hex digest of the release archive. When omitted, verifies against the release's .sha256 file.
+    required: false
+    default: ''
+  base:
+    description: Git ref to compare against (passed to --base). Defaults to the pull request base SHA, or origin/<default-branch>.
+    required: false
+    default: ''
+  fail-on:
+    description: Comma-separated baseline statuses that fail the check (passed to --fail-on).
+    required: false
+    default: 'new,worsened,unmatched'
+  paths:
+    description: Optional newline-separated paths to restrict the check.
+    required: false
+    default: ''
+  config:
+    description: Optional path to a .pickcheck.json config file (passed to --config).
+    required: false
+    default: ''
+  sarif-file:
+    description: Path where the SARIF 2.1.0 report is written.
+    required: false
+    default: 'pickcheck.sarif'
+  upload-sarif:
+    description: Whether to upload the SARIF file to GitHub Code Scanning ('true' or 'false').
+    required: false
+    default: 'true'
+  category:
+    description: Code Scanning category for the uploaded SARIF report.
+    required: false
+    default: 'pickcheck'
+
+outputs:
+  sarif-file:
+    description: Path to the generated SARIF 2.1.0 report.
+    value: ${{ inputs.sarif-file }}
+  exit-code:
+    description: Exit code returned by pickcheck check (0 when passing, 1 on failing violations).
+    value: ${{ steps.check.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install PickCheck
+      id: install
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PICKCHECK_VERSION: ${{ inputs.version }}
+        PICKCHECK_SHA256: ${{ inputs.sha256 }}
+      run: bash "$ACTION_PATH/scripts/action-install.sh"
+
+    - name: Run PickCheck
+      id: check
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PICKCHECK_BIN: ${{ steps.install.outputs.binary }}
+        INPUT_BASE: ${{ inputs.base || github.event.pull_request.base.sha || format('origin/{0}', github.event.repository.default_branch || 'main') }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+      run: bash "$ACTION_PATH/scripts/action-check.sh"
+
+    - name: Upload SARIF
+      if: inputs.upload-sarif == 'true' && steps.check.outputs.has-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: ${{ inputs.category }}
+
+    - name: Enforce PickCheck gate
+      if: steps.check.outputs.exit-code != '0'
+      shell: bash
+      env:
+        CHECK_EXIT_CODE: ${{ steps.check.outputs.exit-code }}
+      run: exit "$CHECK_EXIT_CODE"

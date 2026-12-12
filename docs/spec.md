@@ -615,7 +615,8 @@ UNVERIFIED src/Foo.kt  no grammar for .kt
 DETAILS pickcheck check --changed --verbose <file>
 ```
 
-  `--summary` and `--verbose` conflict with each other and with `--format json`.
+  `--summary` and `--verbose` conflict with each other and with `--format json`
+  and `--format sarif`.
 
 - Output `json` (path fields such as `file` always use `/` separators on every
   OS, relative to the same base as text output; text output keeps native path
@@ -632,6 +633,38 @@ DETAILS pickcheck check --changed --verbose <file>
   "unverified": [{"file": "src/Foo.kt", "reason": "no grammar for .kt"}]
 }
 ```
+
+- Output `sarif` (available on `check` only) writes a SARIF 2.1.0 document
+  (`"$schema": "https://json.schemastore.org/sarif-2.1.0.json"`,
+  `"version": "2.1.0"`) with one run:
+  - `tool.driver` identifies `PickCheck` (`version`, `informationUri`) and
+    declares one rule per metric (`pickcheck/complexity`, `pickcheck/cognitive`,
+    `pickcheck/depth`, `pickcheck/lines`, `pickcheck/params`,
+    `pickcheck/bool_ops`, `pickcheck/widget_depth`).
+  - `results` holds one entry per violation with `ruleId` (`pickcheck/<metric>`),
+    `ruleIndex`, `level` (`"error"` when the violation fails the run,
+    `"warning"` when `--fail-on` turns it into `WARN`), `message.text`,
+    `locations[0].physicalLocation` (`artifactLocation.uri` as an RFC 3986 URI
+    reference with `/` separators on every OS, relative to the Git repository
+    root inside a repository or to `cwd` outside Git, with percent-encoded path
+    segments, no leading `./`, and `file://` URIs preserving Windows drives and
+    UNC authorities for files outside that root; `region.startLine` at
+    the function's 1-based line), and `properties` (`function`, `metric`,
+    `value`, `limit`, plus under `--base`: `status`, `base_metrics`, and
+    `limits` in the same shapes as `--format json`).
+  - `invocations` holds `[{"executionSuccessful": true}]`, and `run.properties`
+    carries `checked`, `unverified`, `notes`, and (under `--base`) `base` and
+    `fail_on`.
+  - Clean runs emit `"results": []` and exit 0. Exit codes match `text` and
+    `json`.
+
+  The repository root ships a composite GitHub Action (`action.yml`) that
+  installs a pinned PickCheck release binary (verified against its release
+  `.sha256` file or an explicit `sha256` input, and checked with `--version`),
+  runs `pickcheck check --base <base> --fail-on <fail-on> --format sarif`,
+  uploads the SARIF file to GitHub Code Scanning when `upload-sarif` is
+  `'true'`, and exits with PickCheck's exit code. Runtime errors (exit 2) fail
+  immediately without uploading a SARIF file.
 
 - Exit codes: `0` no violations; `1` at least one violation; `2` usage or runtime
   error (bad config, unreadable path). `UNVERIFIED` alone never fails. With
@@ -1439,8 +1472,8 @@ note: pickcheck 0.6.0 is available (this is 0.5.0); run 'pickcheck update'
 ```
 
 Stdout and the exit code never change, and a failed lookup is silent. With
-`--format json` the lookup still runs, but the line waits for a later run with
-text output. Commands that run at the same time share one lookup and one
+`--format json` or `--format sarif` the lookup still runs, but the line waits
+for a later run with text output. Commands that run at the same time share one lookup and one
 line: the lookup holds a lock on `update-check.lock` in the state directory,
 and a command that does not get it does nothing. `pickcheck update --check`
 counts as a lookup and as the notice of that day. There is no lookup and no
