@@ -298,7 +298,7 @@ impl ParsedSource {
 pub fn on_measurement_stack<T: Send>(task: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
-            .name("pickcheck-measure".to_owned())
+            .name("talanton-measure".to_owned())
             .stack_size(MEASUREMENT_STACK)
             .spawn_scoped(scope, task)?;
         Ok(handle

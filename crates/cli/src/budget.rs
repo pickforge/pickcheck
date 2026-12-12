@@ -1,7 +1,7 @@
 use std::{env, path::Path};
 
 use anyhow::{Context, Result};
-use pickcheck_core::{BudgetOptions, BudgetReport, BudgetSize, BudgetStatus, measure_budget};
+use pickforge_talanton_core::{BudgetOptions, BudgetReport, BudgetSize, BudgetStatus, measure_budget};
 use serde::Serialize;
 
 use crate::{Format, style::Palette};
@@ -111,7 +111,7 @@ fn delta(lines: Option<(u64, u64)>) -> String {
 #[derive(Serialize)]
 struct JsonBudget<'a> {
     version: &'static str,
-    #[serde(serialize_with = "pickcheck_core::serialize_slash_path")]
+    #[serde(serialize_with = "pickforge_talanton_core::serialize_slash_path")]
     scope: &'a Path,
     source_lines: u64,
     test_lines: u64,

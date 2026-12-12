@@ -62,7 +62,7 @@ fn run(curl: &OsStr, url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>
         .args(["--max-filesize", &limit.to_string()])
         .args([
             "--user-agent",
-            concat!("pickcheck/", env!("CARGO_PKG_VERSION")),
+            concat!("talanton/", env!("CARGO_PKG_VERSION")),
         ])
         .args(["--url", url])
         .stdin(Stdio::null())
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(get(&curl, 4).unwrap(), b"body");
         let args = fs::read_to_string(args).unwrap();
         assert!(args.starts_with("-q --proto =https --proto-redir =https --tlsv1.2 --fail"));
-        assert!(args.contains("--max-time 5 --max-filesize 4 --user-agent pickcheck/"));
+        assert!(args.contains("--max-time 5 --max-filesize 4 --user-agent talanton/"));
         assert!(args.trim_end().ends_with("--url https://example.invalid/x"));
     }
 

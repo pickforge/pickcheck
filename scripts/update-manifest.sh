@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes <dir>/update.json: the version of a release, and the size and SHA-256
 # of each platform archive in <dir>. The release workflow signs this file, and
-# `pickcheck update` trusts nothing else.
+# `talanton update` (and legacy `pickcheck update`) trusts nothing else.
 #
 #   scripts/update-manifest.sh <dir> <version>
 set -euo pipefail
@@ -15,7 +15,7 @@ fi
 
 cd "$dir"
 assets='{}'
-for file in pickcheck-*.tar.xz pickcheck-*.zip; do
+for file in pickforge-talanton-*.tar.xz pickforge-talanton-*.zip pickcheck-*.tar.xz pickcheck-*.zip; do
   [ -f "$file" ] || continue
   size=$(wc -c <"$file" | tr -d ' ')
   sha256=$(sha256sum "$file" | cut -d' ' -f1)
@@ -23,7 +23,7 @@ for file in pickcheck-*.tar.xz pickcheck-*.zip; do
     '.[$name] = {size: $size, sha256: $sha256}' <<<"$assets")
 done
 if [ "$assets" = '{}' ]; then
-  echo "no pickcheck archive in $dir" >&2
+  echo "no release archive in $dir" >&2
   exit 1
 fi
 jq -n --arg version "$version" --argjson assets "$assets" \

@@ -34,7 +34,7 @@ pub const LEGACY_NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
 const STATE_FILE: &str = "update-check.json";
 /// Held while one process installs an update. The file is next to the binary,
 /// so the lock covers every user and every state directory.
-const UPDATE_LOCK: &str = ".pickcheck-update.lock";
+const UPDATE_LOCK: &str = ".talanton-update.lock";
 const DAY: u64 = 24 * 60 * 60;
 
 /// The daily check runs at the end of another command, so it gives up fast.
@@ -45,8 +45,12 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
 const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 
-const FROM_SOURCE: &str = "this pickcheck was built from source and does not update itself; \
-     build the new version or install a release";
+fn from_source_message(program: &str) -> String {
+    format!(
+        "this {program} was built from source and does not update itself; \
+         build the new version or install a release"
+    )
+}
 
 /// Downloads at most `limit` bytes from a URL within a timeout.
 type Fetch<'a> = dyn Fn(&str, u64, Duration) -> Result<Vec<u8>> + 'a;
@@ -56,7 +60,9 @@ struct Context<'a> {
     fetch: &'a Fetch<'a>,
     key: &'a str,
     current: Version,
-    /// The release workflow builds with `PICKCHECK_RELEASE=1`. Any other
+    /// The invoked CLI binary name (`talanton` or compatibility alias `pickcheck`).
+    program: &'static str,
+    /// The release workflow builds with `TALANTON_RELEASE=1`. Any other
     /// binary was built from source and never replaces itself.
     release: bool,
     /// The Rust target of this binary, which names its release archive.
@@ -65,14 +71,15 @@ struct Context<'a> {
 }
 
 impl Context<'static> {
-    fn real(manifest_timeout: Duration) -> Self {
+    fn real(manifest_timeout: Duration, program: &'static str) -> Self {
         Self {
             fetch: &net::fetch,
             key: PUBLIC_KEY,
             current: current_version(),
+            program,
             release: option_env!("TALANTON_RELEASE") == Some("1")
                 || option_env!("PICKCHECK_RELEASE") == Some("1"),
-            target: env!("PICKCHECK_TARGET"),
+            target: env!("TALANTON_TARGET"),
             manifest_timeout,
         }
     }
@@ -103,36 +110,36 @@ struct Release {
     asset: Asset,
 }
 
-/// `pickcheck update` and `pickcheck update --check`.
-pub fn command(check_only: bool) -> Result<u8> {
-    let context = Context::real(MANIFEST_TIMEOUT);
+/// `talanton update` / `pickcheck update` and `--check`.
+pub fn command(check_only: bool, program: &'static str) -> Result<u8> {
+    let context = Context::real(MANIFEST_TIMEOUT, program);
     let line = if check_only {
         let found = latest(&context, &context.current)?;
         remember(found.as_ref().map(|release| &release.version));
-        check_line(&context.current, found.as_ref())
+        check_line(context.program, &context.current, found.as_ref())
     } else {
         if !context.release {
-            bail!(FROM_SOURCE);
+            bail!("{}", from_source_message(context.program));
         }
         let binary = install::current_binary()?;
         let lock = binary.with_file_name(UPDATE_LOCK);
         let outcome = install::install(&context, &binary, &lock)?;
         remember(None);
-        outcome.line()
+        outcome.line(context.program)
     };
     println!("{line}");
     Ok(0)
 }
 
-fn check_line(current: &Version, found: Option<&Release>) -> String {
+fn check_line(program: &str, current: &Version, found: Option<&Release>) -> String {
     match found {
-        Some(release) => available(&release.version, current),
-        None => format!("pickcheck {current} is up to date"),
+        Some(release) => available(program, &release.version, current),
+        None => format!("{program} {current} is up to date"),
     }
 }
 
-fn available(version: &Version, current: &Version) -> String {
-    format!("pickcheck {version} is available (this is {current}); run 'pickcheck update'")
+fn available(program: &str, version: &Version, current: &Version) -> String {
+    format!("{program} {version} is available (this is {current}); run '{program} update'")
 }
 
 /// Records the answer of an explicit check or update, so the daily check does
@@ -216,8 +223,8 @@ fn opt_out_env() -> Option<std::ffi::OsString> {
         .or_else(|| env::var_os(LEGACY_NO_CHECK_VAR))
 }
 
-pub fn after_command(show: bool) {
-    let context = Context::real(NOTICE_TIMEOUT);
+pub fn after_command(show: bool, program: &'static str) {
+    let context = Context::real(NOTICE_TIMEOUT, program);
     if !checks_enabled(&context, env::var_os("CI"), opt_out_env()) {
         return;
     }
@@ -309,12 +316,12 @@ fn daily_notice(context: &Context<'_>, path: &Path, now: u64, show: bool) -> Opt
     }
     state.noticed_at = now;
     let _ = state.save(path);
-    Some(available(&version, &context.current))
+    Some(available(context.program, &version, &context.current))
 }
 
-/// The update line of `pickcheck doctor`. It reads the saved state only.
-pub fn doctor_line() -> String {
-    let context = Context::real(NOTICE_TIMEOUT);
+/// The update line of `talanton doctor` / `pickcheck doctor`. It reads the saved state only.
+pub fn doctor_line(program: &'static str) -> String {
+    let context = Context::real(NOTICE_TIMEOUT, program);
     let enabled = checks_enabled(&context, env::var_os("CI"), opt_out_env());
     let state = state_path()
         .map(|path| State::load(&path))
@@ -332,7 +339,7 @@ fn status(context: &Context<'_>, enabled: bool, state: &State) -> String {
         .and_then(|text| Version::parse(text).ok())
         .filter(|version| is_newer(version, &context.current));
     match newer {
-        Some(version) => available(&version, &context.current),
+        Some(version) => available(context.program, &version, &context.current),
         None if !enabled => format!("check is off ({NO_CHECK_VAR} or CI)"),
         None if state.checked_at == 0 => "not checked yet".into(),
         None if state.failed => "the last check got no answer".into(),
@@ -354,11 +361,18 @@ fn latest(context: &Context<'_>, current: &Version) -> Result<Option<Release>> {
     }
     let signature = (context.fetch)(&signature_url(&version), MAX_SIGNATURE_BYTES, timeout)?;
     verify(&bytes, &signature, context.key)?;
-    let name = archive_name(context.target);
-    let asset = manifest
+    let primary = archive_name(context.target);
+    let legacy = legacy_archive_name(context.target);
+    let (name, asset) = manifest
         .assets
-        .get(&name)
-        .cloned()
+        .get(&primary)
+        .map(|asset| (primary, asset.clone()))
+        .or_else(|| {
+            manifest
+                .assets
+                .get(&legacy)
+                .map(|asset| (legacy, asset.clone()))
+        })
         .with_context(|| format!("release {version} has no build for {}", context.target))?;
     if asset.size > MAX_ASSET_BYTES {
         bail!("the build in release {version} is too large");
@@ -377,6 +391,15 @@ fn signature_url(version: &Version) -> String {
 }
 
 fn archive_name(target: &str) -> String {
+    let extension = if target.contains("windows") {
+        "zip"
+    } else {
+        "tar.xz"
+    };
+    format!("pickforge-talanton-{target}.{extension}")
+}
+
+fn legacy_archive_name(target: &str) -> String {
     let extension = if target.contains("windows") {
         "zip"
     } else {

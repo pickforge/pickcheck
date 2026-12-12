@@ -21,7 +21,7 @@ fi
 export CC
 export CFLAGS="${CFLAGS:+${CFLAGS} }-fsanitize=address,fuzzer-no-link"
 
-seed_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/pickcheck-fuzz-corpus.XXXXXX")"
+seed_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/talanton-fuzz-corpus.XXXXXX")"
 cleanup() {
   rm -rf "$seed_dir"
 }

@@ -23,7 +23,8 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/
     GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 GIT_ADVICE=0
 
 # Written inside .git when this script creates a checkout.
-marker=pickcheck-corpus-checkout
+marker=talanton-corpus-checkout
+legacy_marker=pickcheck-corpus-checkout
 
 if [ "$#" -ne 1 ]; then
     echo "usage: $0 <dir>" >&2
@@ -66,8 +67,13 @@ allowed_config='^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|
 # True when $1 is a checkout that this script created, proved by its marker.
 owned() {
     local target="$1"
-    [ ! -L "$target" ] && [ -d "$target/.git" ] && [ ! -L "$target/.git" ] &&
-        [ -f "$target/.git/$marker" ] && [ ! -L "$target/.git/$marker" ]
+    [ ! -L "$target" ] || return 1
+    [ -d "$target/.git" ] || return 1
+    [ ! -L "$target/.git" ] || return 1
+    if [ -f "$target/.git/$marker" ] && [ ! -L "$target/.git/$marker" ]; then
+        return 0
+    fi
+    [ -f "$target/.git/$legacy_marker" ] && [ ! -L "$target/.git/$legacy_marker" ]
 }
 
 # True when $1 is a checkout of $2 at commit $3 with exactly the tree of that

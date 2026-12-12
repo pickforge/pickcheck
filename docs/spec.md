@@ -689,20 +689,24 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
 
 ## CLI
 
-Binary: `pickcheck`.
+Primary binary: `talanton`. The compatibility alias `pickcheck` ships alongside
+it (kept for at least 6 months and through all `0.x` releases until `v1.0.0`)
+so existing agent hook configurations continue working without interruption;
+`pickcheck hook *`, `--format json`, and `--format sarif` emit zero deprecation
+text.
 
 ```
-pickcheck [--color auto|always|never] check [--changed] [--base <ref> [--fail-on <statuses>]] [--verbose|--summary] [--format text|json|sarif] [--config <path>] [paths…]
-pickcheck [--color auto|always|never] explain <file>[:<line>] [--function <name>] [--format text|json] [--config <path>]
-pickcheck [--color auto|always|never] tests [--base <ref> [--fail-on <statuses>]] [--format text|json] [--config <path>] [path]
-pickcheck hook claude
-pickcheck hook codex
-pickcheck hook cursor
-pickcheck hook grok
-pickcheck init
-pickcheck [--color auto|always|never] doctor [--coverage]
-pickcheck update [--check]
-pickcheck --version
+talanton [--color auto|always|never] check [--changed] [--base <ref> [--fail-on <statuses>]] [--verbose|--summary] [--format text|json|sarif] [--config <path>] [paths…]
+talanton [--color auto|always|never] explain <file>[:<line>] [--function <name>] [--format text|json] [--config <path>]
+talanton [--color auto|always|never] tests [--base <ref> [--fail-on <statuses>]] [--format text|json] [--config <path>] [path]
+talanton hook claude
+talanton hook codex
+talanton hook cursor
+talanton hook grok
+talanton init
+talanton [--color auto|always|never] doctor [--coverage]
+talanton update [--check]
+talanton --version
 ```
 
 ### Terminal styling (`--color`)
@@ -826,11 +830,11 @@ DETAILS pickcheck check --changed --verbose <file>
 - Output `sarif` (available on `check` only) writes a SARIF 2.1.0 document
   (`"$schema": "https://json.schemastore.org/sarif-2.1.0.json"`,
   `"version": "2.1.0"`) with one run:
-  - `tool.driver` identifies `PickCheck` (`version`, `informationUri`) and
-    declares one rule per metric (`pickcheck/complexity`, `pickcheck/cognitive`,
-    `pickcheck/depth`, `pickcheck/lines`, `pickcheck/params`,
-    `pickcheck/bool_ops`, `pickcheck/widget_depth`).
-  - `results` holds one entry per violation with `ruleId` (`pickcheck/<metric>`),
+  - `tool.driver` identifies `Pickforge Talanton` (`version`, `informationUri`) and
+    declares one rule per metric (`talanton/complexity`, `talanton/cognitive`,
+    `talanton/depth`, `talanton/lines`, `talanton/params`,
+    `talanton/bool_ops`, `talanton/widget_depth`).
+  - `results` holds one entry per violation with `ruleId` (`talanton/<metric>`),
     `ruleIndex`, `level` (`"error"` when the violation fails the run,
     `"warning"` when `--fail-on` turns it into `WARN`), `message.text`,
     `locations[0].physicalLocation` (`artifactLocation.uri` as an RFC 3986 URI
@@ -1641,9 +1645,10 @@ that started earlier never puts an older release back.
 
 Limits:
 
-- Only a release build updates: the release workflow builds with
-  `PICKCHECK_RELEASE=1`. Any other binary was built from source, and `update`
-  exits 2 for it. `update --check` still works.
+  - Only a release build updates: the release workflow builds with
+    `TALANTON_RELEASE=1` (and `PICKCHECK_RELEASE=1`). Any other binary was built from source, and `update`
+    exits 2 for it. `update --check` still works.
+  - During the `0.x` compatibility window, releases publish both `pickforge-talanton-<target>` and compatibility bridge `pickcheck-<target>` archives inside the same signed `update.json` (signed with the existing Ed25519 key) so pre-rename `pickcheck update` binaries upgrade seamlessly.
 - Downloads run through the system `curl` over HTTPS, and archives unpack with
   the system `tar`; on Windows both are the tools of `%SystemRoot%\System32`.
   The transport is not trusted, the signature is.

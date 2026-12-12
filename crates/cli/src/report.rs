@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use pickcheck_core::{Metric, ScanResult, Violation};
+use pickforge_talanton_core::{Metric, ScanResult, Violation};
 
 use crate::{Scope, style::Palette};
 
@@ -12,7 +12,12 @@ struct FileFailures {
     violations: usize,
 }
 
-pub(crate) fn detailed(result: &ScanResult, scope: Scope<'_>, palette: Palette) -> String {
+pub(crate) fn detailed_for(
+    result: &ScanResult,
+    scope: Scope<'_>,
+    program: &str,
+    palette: Palette,
+) -> String {
     let violations = result.violations.iter().map(|item| {
         format!(
             "{} {}:{} {}  {} {} > {}{}",
@@ -38,15 +43,20 @@ pub(crate) fn detailed(result: &ScanResult, scope: Scope<'_>, palette: Palette) 
         .violations
         .iter()
         .any(|item| item.metric == Metric::Cognitive.name())
-        .then(|| palette.muted("EXPLAIN pickcheck explain <file>:<line>"));
+        .then(|| palette.muted(&format!("EXPLAIN {program} explain <file>:<line>")));
     lines(violations.chain(unverified).chain(explain))
 }
 
-pub(crate) fn summary(result: &ScanResult, scope: Scope<'_>) -> String {
-    summary_styled(result, scope, Palette::PLAIN)
+pub(crate) fn summary_for(result: &ScanResult, scope: Scope<'_>, program: &str) -> String {
+    summary_styled(result, scope, program, Palette::PLAIN)
 }
 
-pub(crate) fn summary_styled(result: &ScanResult, scope: Scope<'_>, palette: Palette) -> String {
+pub(crate) fn summary_styled(
+    result: &ScanResult,
+    scope: Scope<'_>,
+    program: &str,
+    palette: Palette,
+) -> String {
     let changed = scope.is_diff();
     let (failing, warned): (Vec<&Violation>, Vec<&Violation>) =
         result.violations.iter().partition(|item| scope.fails(item));
@@ -81,7 +91,7 @@ pub(crate) fn summary_styled(result: &ScanResult, scope: Scope<'_>, palette: Pal
         output.push(palette.muted(&format!("... {} more files", total - SUMMARY_PATH_LIMIT)));
     }
     if total > 0 {
-        output.push(palette.muted(&details_hint(scope)));
+        output.push(palette.muted(&details_hint(scope, program)));
     }
     lines(output)
 }
@@ -176,12 +186,12 @@ fn group_failures(violations: Vec<&Violation>) -> FileGroups<'_> {
     files
 }
 
-fn details_hint(scope: Scope<'_>) -> String {
+fn details_hint(scope: Scope<'_>, program: &str) -> String {
     match scope {
-        Scope::Paths => "DETAILS pickcheck check --verbose <file>".to_owned(),
-        Scope::Changed => "DETAILS pickcheck check --changed --verbose <file>".to_owned(),
+        Scope::Paths => format!("DETAILS {program} check --verbose <file>"),
+        Scope::Changed => format!("DETAILS {program} check --changed --verbose <file>"),
         Scope::Base { base, fail_on } => format!(
-            "DETAILS pickcheck check --base {}{} --verbose <file>",
+            "DETAILS {program} check --base {}{} --verbose <file>",
             shell_word(base),
             fail_on.map_or_else(String::new, |statuses| {
                 let names = statuses.iter().map(|status| status.name());
@@ -236,7 +246,7 @@ fn lines(items: impl IntoIterator<Item = String>) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use pickcheck_core::{ScanResult, Unverified, Violation};
+    use pickforge_talanton_core::{ScanResult, Unverified, Violation};
 
     use super::*;
 
@@ -268,31 +278,37 @@ mod tests {
             reason: "no grammar for .kt".to_owned(),
         });
 
-        let output = summary(&result, Scope::Changed);
+        let output = summary_for(&result, Scope::Changed, "talanton");
 
         assert!(output.starts_with("FAIL 22 changed files, 22 functions, 23 violations\n"));
         assert!(output.contains("UNVERIFIED 1 changed file\n"));
         assert!(output.contains("FAIL src/00.js  1 function, 2 violations\n"));
         assert!(output.contains("... 3 more files\n"));
         assert_eq!(output.matches("FAIL src/").count(), SUMMARY_PATH_LIMIT);
-        assert!(output.ends_with("DETAILS pickcheck check --changed --verbose <file>\n"));
+        assert!(output.ends_with("DETAILS talanton check --changed --verbose <file>\n"));
     }
 
     #[test]
     fn base_hint_quotes_refs_with_shell_syntax() {
         assert_eq!(
-            details_hint(Scope::Base {
-                base: "origin/main",
-                fail_on: None
-            }),
-            "DETAILS pickcheck check --base origin/main --verbose <file>"
+            details_hint(
+                Scope::Base {
+                    base: "origin/main",
+                    fail_on: None
+                },
+                "talanton"
+            ),
+            "DETAILS talanton check --base origin/main --verbose <file>"
         );
         assert_eq!(
-            details_hint(Scope::Base {
-                base: "topic;echo${IFS}it's",
-                fail_on: None
-            }),
-            r"DETAILS pickcheck check --base 'topic;echo${IFS}it'\''s' --verbose <file>"
+            details_hint(
+                Scope::Base {
+                    base: "topic;echo${IFS}it's",
+                    fail_on: None
+                },
+                "talanton"
+            ),
+            r"DETAILS talanton check --base 'topic;echo${IFS}it'\''s' --verbose <file>"
         );
         assert_eq!(shell_word("HEAD~1"), "'HEAD~1'");
     }
@@ -300,8 +316,8 @@ mod tests {
     #[test]
     fn empty_reports_are_silent() {
         let result = ScanResult::default();
-        assert!(summary(&result, Scope::Changed).is_empty());
-        assert!(detailed(&result, Scope::Paths, Palette::PLAIN).is_empty());
+        assert!(summary_for(&result, Scope::Changed, "talanton").is_empty());
+        assert!(detailed_for(&result, Scope::Paths, "talanton", Palette::PLAIN).is_empty());
         assert!(unverified_notes(&result).is_empty());
     }
 

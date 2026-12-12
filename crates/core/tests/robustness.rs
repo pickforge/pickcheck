@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pickcheck_core::{Language, parse_source};
+use pickforge_talanton_core::{Language, parse_source};
 
 const SEED: u64 = 0x5EED_0052;
 const MUTANTS_PER_FIXTURE: usize = 200;

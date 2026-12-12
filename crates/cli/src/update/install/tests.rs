@@ -56,11 +56,46 @@ fn unpack_finds_the_binary_of_this_platform() {
     let archive = pack(dir.path(), archive, entry);
     let staging = Staging::new(dir.path()).unwrap();
     let tar = net::system_tool("tar");
-    let unpacked = unpack(&tar, &archive, staging.path(), "t").unwrap();
+    let unpacked = unpack(&tar, &archive, staging.path(), "t", "talanton").unwrap();
     assert_eq!(fs::read_to_string(&unpacked).unwrap(), "new");
     assert!(unpacked.starts_with(staging.path()));
-    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    let error = unpack(&tar, &archive, staging.path(), "t", "talanton").unwrap_err();
     assert_eq!(error.to_string(), "cannot unpack the release");
+}
+
+#[test]
+fn unpack_preserves_invoked_alias_in_dual_binary_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archive_name, entry, talanton_rel, pickcheck_rel) = if cfg!(windows) {
+        (
+            "pickforge-talanton-t.zip",
+            "pickforge-talanton-t",
+            "pickforge-talanton-t/talanton.exe",
+            "pickforge-talanton-t/pickcheck.exe",
+        )
+    } else {
+        (
+            "pickforge-talanton-t.tar.xz",
+            "pickforge-talanton-t",
+            "pickforge-talanton-t/talanton",
+            "pickforge-talanton-t/pickcheck",
+        )
+    };
+    let talanton_src = dir.path().join(talanton_rel);
+    let pickcheck_src = dir.path().join(pickcheck_rel);
+    fs::create_dir_all(talanton_src.parent().unwrap()).unwrap();
+    fs::write(&talanton_src, "talanton-bin").unwrap();
+    fs::write(&pickcheck_src, "pickcheck-bin").unwrap();
+    let archive = pack(dir.path(), archive_name, entry);
+    let tar = net::system_tool("tar");
+
+    let staging_t = Staging::new(dir.path()).unwrap();
+    let got_t = unpack(&tar, &archive, staging_t.path(), "t", "talanton").unwrap();
+    assert_eq!(fs::read_to_string(&got_t).unwrap(), "talanton-bin");
+
+    let staging_p = Staging::new(dir.path()).unwrap();
+    let got_p = unpack(&tar, &archive, staging_p.path(), "t", "pickcheck").unwrap();
+    assert_eq!(fs::read_to_string(&got_p).unwrap(), "pickcheck-bin");
 }
 
 #[test]
@@ -75,10 +110,10 @@ fn unpack_refuses_an_archive_without_the_binary() {
     let archive = pack(dir.path(), name, "README.md");
     let staging = Staging::new(dir.path()).unwrap();
     let tar = net::system_tool("tar");
-    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    let error = unpack(&tar, &archive, staging.path(), "t", "talanton").unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the release archive has no pickcheck binary"
+        "the release archive has no talanton binary"
     );
 }
 
@@ -89,7 +124,7 @@ fn unpack_reports_a_tar_failure() {
     fs::write(&archive, "not an archive").unwrap();
     let staging = Staging::new(dir.path()).unwrap();
     let tar = net::system_tool("tar");
-    let error = unpack(&tar, &archive, staging.path(), "t").unwrap_err();
+    let error = unpack(&tar, &archive, staging.path(), "t", "talanton").unwrap_err();
     assert!(
         error
             .to_string()
@@ -98,7 +133,7 @@ fn unpack_reports_a_tar_failure() {
     );
     fs::remove_dir(staging.path().join("unpacked")).unwrap();
     let missing = OsStr::new("pickcheck-no-such-tar");
-    let error = unpack(missing, &archive, staging.path(), "t").unwrap_err();
+    let error = unpack(missing, &archive, staging.path(), "t", "talanton").unwrap_err();
     assert_eq!(error.to_string(), "cannot run tar to unpack the release");
 }
 
@@ -131,7 +166,7 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
     fs::write(&file, "").unwrap();
     let error = Staging::new(&file).err().unwrap().to_string();
     assert!(error.starts_with("cannot write "), "{error}");
-    assert!(error.ends_with("npm install --global @pickforge/pickcheck"));
+    assert!(error.ends_with("npm install --global @pickforge/talanton"));
     let plain = dir.path().join("plain");
     fs::write(&plain, "").unwrap();
     let error = Staging::new(&plain).err().unwrap().to_string();
@@ -141,8 +176,8 @@ fn staging_is_removed_and_names_a_folder_it_cannot_write() {
 #[test]
 fn outcome_is_one_line_plus_a_note_for_npm() {
     assert_eq!(
-        Outcome::Current(version("0.5.2")).line(),
-        "pickcheck 0.5.2 is up to date"
+        Outcome::Current(version("0.5.2")).line("talanton"),
+        "talanton 0.5.2 is up to date"
     );
     let updated = |previous: &str| Outcome::Updated {
         from: version("0.5.0"),
@@ -150,11 +185,15 @@ fn outcome_is_one_line_plus_a_note_for_npm() {
         previous: PathBuf::from(previous),
     };
     assert_eq!(
-        updated("bin/pickcheck.prev").line(),
+        updated("bin/pickcheck.prev").line("talanton"),
+        "updated talanton 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
+    );
+    assert_eq!(
+        updated("bin/pickcheck.prev").line("pickcheck"),
         "updated pickcheck 0.5.0 to 9.9.9; the previous binary is bin/pickcheck.prev"
     );
     let npm = updated("lib/node_modules/@pickforge/pickcheck/vendor/pickcheck.prev");
-    assert!(npm.line().ends_with(
+    assert!(npm.line("talanton").ends_with(
         "\nnote: this binary belongs to an npm package; a reinstall of that package restores the version it pins"
     ));
 }
@@ -183,7 +222,7 @@ fn source_build_never_replaces_itself() {
     let mut context = context(&fetch, "0.5.0");
     context.release = false;
     let error = install(&context, &binary, &dir.path().join("lock")).unwrap_err();
-    assert_eq!(error.to_string(), FROM_SOURCE);
+    assert_eq!(error.to_string(), from_source_message("talanton"));
     assert_eq!(server.requests(), 0);
 }
 
@@ -202,7 +241,7 @@ fn current_version_is_left_alone() {
     // A second update at the same time stops before any request.
     let held = super::super::lock(&lock).unwrap().unwrap();
     let error = install(&context(&fetch, "0.5.0"), &binary, &lock).unwrap_err();
-    assert_eq!(error.to_string(), "another pickcheck update is running");
+    assert_eq!(error.to_string(), "another talanton update is running");
     assert_eq!(server.requests(), 1);
     drop(held);
 }

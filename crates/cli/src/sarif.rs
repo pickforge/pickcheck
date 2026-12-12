@@ -7,14 +7,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use pickcheck_core::{Baseline, Metric, ScanResult, Status, Unverified, Violation};
+use pickforge_talanton_core::{Baseline, Metric, ScanResult, Status, Unverified, Violation};
 use serde::Serialize;
 
 use crate::Scope;
 
 const SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const SARIF_VERSION: &str = "2.1.0";
-const TOOL_NAME: &str = "PickCheck";
+const TOOL_NAME: &str = "Pickforge Talanton";
 const INFORMATION_URI: &str = "https://github.com/pickforge/pickcheck";
 const HELP_URI: &str = "https://github.com/pickforge/pickcheck#metrics";
 
@@ -190,7 +190,7 @@ pub(crate) fn render(
 }
 
 fn rule_id(metric: &str) -> String {
-    format!("pickcheck/{metric}")
+    format!("talanton/{metric}")
 }
 
 fn rule_for(metric: Metric) -> Rule {
@@ -451,7 +451,7 @@ fn encode_segment_bytes(bytes: &[u8]) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use pickcheck_core::{Baseline, Limits, MetricValues, ScanResult, Status, Unverified, Violation};
+    use pickforge_talanton_core::{Baseline, Limits, MetricValues, ScanResult, Status, Unverified, Violation};
     use serde_json::Value;
 
     use super::*;
@@ -633,7 +633,7 @@ mod tests {
 
         assert_eq!(json["$schema"], SCHEMA);
         assert_eq!(json["version"], "2.1.0");
-        assert_eq!(run["tool"]["driver"]["name"], "PickCheck");
+        assert_eq!(run["tool"]["driver"]["name"], "Pickforge Talanton");
         assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 7);
         assert_eq!(run["invocations"][0]["executionSuccessful"], true);
         assert_eq!(
@@ -689,7 +689,7 @@ mod tests {
 
     fn assert_baseline_results(results: &[Value]) {
         assert_eq!(results.len(), 2);
-        assert_eq!(results[0]["ruleId"], "pickcheck/cognitive");
+        assert_eq!(results[0]["ruleId"], "talanton/cognitive");
         assert_eq!(results[0]["ruleIndex"], 1);
         assert_eq!(results[0]["level"], "error");
         assert_eq!(
@@ -704,7 +704,7 @@ mod tests {
             })
         );
         assert_eq!(results[0]["properties"]["status"], "worsened");
-        assert_eq!(results[1]["ruleId"], "pickcheck/lines");
+        assert_eq!(results[1]["ruleId"], "talanton/lines");
         assert_eq!(results[1]["level"], "warning");
         assert_eq!(
             results[1]["message"]["text"],

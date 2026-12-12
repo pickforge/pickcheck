@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use pickcheck_core::{Language, UnitTrace, parse_source, trace_source};
+use pickforge_talanton_core::{Language, UnitTrace, parse_source, trace_source};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

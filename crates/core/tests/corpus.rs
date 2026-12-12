@@ -21,7 +21,7 @@ use std::{
 };
 
 use ignore::WalkBuilder;
-use pickcheck_core::{Config, FunctionMetrics, Language, Metric, ScanOptions, load_config, scan};
+use pickforge_talanton_core::{Config, FunctionMetrics, Language, Metric, ScanOptions, load_config, scan};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -378,7 +378,7 @@ fn check_checkout(corpus: &Path, entry: &Entry) -> PathBuf {
         directory.display()
     );
     assert_pinned_tree(&entry.name, &directory);
-    let directory = pickcheck_core::physical(&directory);
+    let directory = pickforge_talanton_core::physical(&directory);
     assert_no_outside_ignores(&directory);
     directory
 }
