@@ -497,26 +497,31 @@ fn named_occurrences<'a>(units: &[Key<'a>]) -> BTreeMap<&'a str, Vec<usize>> {
 }
 
 /// Anonymous units by owner: the innermost named unit containing them, or
-/// `None` for the file.
+/// `None` for the file. Uses a stack over source-ordered units so owner lookup
+/// stays linear even with thousands of nested or left-out callbacks.
 fn anonymous_groups(units: &[Key<'_>]) -> BTreeMap<Option<usize>, Vec<usize>> {
     let mut groups = BTreeMap::<Option<usize>, Vec<usize>>::new();
+    let mut owners: Vec<usize> = Vec::new();
     for index in source_order(units) {
+        let (start, end) = units[index].span;
+        while let Some(&top) = owners.last() {
+            if units[top].span.1 >= end {
+                break;
+            }
+            owners.pop();
+        }
         if units[index].name == ANONYMOUS {
-            groups.entry(owner(units, index)).or_default().push(index);
+            let owner = owners.last().copied();
+            groups.entry(owner).or_default().push(index);
+        } else if can_own(&units[index])
+            && owners
+                .last()
+                .is_none_or(|&top| units[top].span != (start, end))
+        {
+            owners.push(index);
         }
     }
     groups
-}
-
-fn owner(units: &[Key<'_>], index: usize) -> Option<usize> {
-    let (start, end) = units[index].span;
-    units
-        .iter()
-        .enumerate()
-        .filter(|(candidate, unit)| *candidate != index && can_own(unit))
-        .filter(|(_, unit)| unit.span.0 <= start && end <= unit.span.1)
-        .min_by_key(|(_, unit)| unit.span.1 - unit.span.0)
-        .map(|(candidate, _)| candidate)
 }
 
 /// Svelte template units never own script closures: the synthetic
@@ -1157,6 +1162,34 @@ mod tests {
             pair_units(&parsed(&current), &parsed(&base)),
             [Pairing::New, Pairing::Paired(0)]
         );
+    }
+
+    #[test]
+    fn many_groups_of_left_out_callbacks_pair_by_innermost_owner() {
+        let mut functions = Vec::new();
+        let mut left_out_units = Vec::new();
+        let mut offset = 0usize;
+        for group in 0..40 {
+            let group_start = offset;
+            let group_end = offset + 10_000;
+            functions.push(unit(&format!("owner_{group}"), (group_start, group_end), 1));
+            for cb in 0..200 {
+                let start = group_start + 10 + cb * 20;
+                left_out_units.push(left_out(ANONYMOUS, (start, start + 15)));
+            }
+            functions.push(unit(ANONYMOUS, (group_end - 50, group_end - 10), 2));
+            offset = group_end + 100;
+        }
+        let parsed = ParsedSource {
+            functions,
+            left_out: left_out_units,
+            unmeasured: vec![crate::Unmeasured::TooDeep],
+        };
+        let paired = pair_units(&parsed, &parsed);
+        assert_eq!(paired.len(), 80);
+        for (index, item) in paired.into_iter().enumerate() {
+            assert_eq!(item, Pairing::Paired(index));
+        }
     }
 
     #[test]

@@ -581,35 +581,60 @@ impl<'tree> OpenUnit<'tree> {
     }
 }
 
-/// Every function in source order, with the height of its whole subtree.
-/// Nested functions count toward it, because measuring a function can walk
-/// into them.
-fn function_units(root: Node<'_>, language: Language) -> Vec<(Node<'_>, usize)> {
-    let mut open: Vec<(usize, OpenUnit<'_>)> = Vec::new();
+/// One function unit discovered during the single top-down syntax walk.
+struct FunctionUnit<'tree> {
+    node: Node<'tree>,
+    height: usize,
+    name: String,
+}
+
+/// Every function in source order (with subtree height and name resolved from
+/// the active ancestor stack, never calling `Node::parent()`), plus every
+/// comment byte range for `LineIndex`.
+fn collect_units_and_comments<'tree>(
+    root: Node<'tree>,
+    language: Language,
+    source: &str,
+) -> (Vec<FunctionUnit<'tree>>, Vec<(usize, usize)>) {
+    let mut open: Vec<(usize, OpenUnit<'tree>)> = Vec::new();
+    let mut ancestors: Vec<Node<'tree>> = Vec::new();
     let mut units = Vec::new();
+    let mut comments = Vec::new();
     walk_tree(root, |step| {
         match step {
             Step::Enter(node, depth) => {
-                if node.is_named() && is_function(language, node.kind()) {
-                    open.push((units.len(), OpenUnit::new(node, depth)));
-                    units.push((node, 0));
-                }
                 if let Some((_, unit)) = open.last_mut() {
                     unit.deepest = unit.deepest.max(depth);
                 }
+                if node.kind().ends_with("comment") {
+                    comments.push((node.start_byte(), node.end_byte()));
+                    ancestors.push(node);
+                    return false;
+                }
+                if node.is_named() && is_function(language, node.kind()) {
+                    let name = function_name(node, &ancestors, language, source);
+                    open.push((units.len(), OpenUnit::new(node, depth)));
+                    units.push(FunctionUnit {
+                        node,
+                        height: 0,
+                        name,
+                    });
+                }
+                ancestors.push(node);
             }
             Step::Leave(node) => {
+                ancestors.pop();
                 if let Some((index, unit)) = open.pop_if(|(_, unit)| unit.node == node) {
                     if let Some((_, outer)) = open.last_mut() {
                         outer.deepest = outer.deepest.max(unit.deepest);
                     }
-                    units[index].1 = unit.height();
+                    units[index].height = unit.height();
                 }
             }
         }
         true
     });
-    units
+    (units, comments)
 }
 
 /// Measures every unit of `source`. A unit higher than `MAX_SYNTAX_DEPTH` is
@@ -646,18 +671,19 @@ fn parse_with_offset(
     mut trace: Option<&mut Vec<TracedUnit>>,
 ) -> Result<ParsedSource> {
     let tree = parse_tree(language.grammar_kind(), source)?;
-    let lines = LineIndex::new(source, tree.root_node());
+    let (units, comments) = collect_units_and_comments(tree.root_node(), language, source);
+    let lines = LineIndex::new(source, comments);
     let mut parsed = ParsedSource::default();
-    for (node, height) in function_units(tree.root_node(), language) {
-        if height > MAX_SYNTAX_DEPTH {
-            let name = function_name(node, language, source);
-            parsed.leave_out(name, node, offset.byte, false);
+    for unit in units {
+        if unit.height > MAX_SYNTAX_DEPTH {
+            parsed.leave_out(unit.name, unit.node, offset.byte, false);
         } else {
-            let mut unit = measure_function(node, language, source, offset, &lines);
-            measure_cognitive(&mut unit, trace.as_deref_mut(), |sink| {
-                cognitive::measure_function(node, language, source, offset.origin(), sink)
+            let mut metrics =
+                measure_function(unit.node, unit.name, language, source, offset, &lines);
+            measure_cognitive(&mut metrics, trace.as_deref_mut(), |sink| {
+                cognitive::measure_function(unit.node, language, source, offset.origin(), sink)
             });
-            parsed.functions.push(unit);
+            parsed.functions.push(metrics);
         }
     }
     Ok(parsed.finish())
@@ -667,6 +693,7 @@ fn parse_with_offset(
 /// sets.
 fn measure_function(
     node: Node<'_>,
+    name: String,
     language: Language,
     source: &str,
     offset: Offset,
@@ -678,12 +705,19 @@ fn measure_function(
         bool_ops: 0,
     };
     let body = node.child_by_field_name("body").unwrap_or(node);
-    measure_node(body, node.id(), language, source, 0, &mut score);
+    measure_node(
+        body,
+        node.id(),
+        language,
+        source,
+        WalkContext::default(),
+        &mut score,
+    );
     let start = node.start_position().row + 1;
     let end = node.end_position().row + 1;
     let widget_depth = measure_widget_depth(node, language, source);
     FunctionMetrics {
-        function: function_name(node, language, source),
+        function: name,
         line: start + offset.line,
         end_line: end + offset.line,
         complexity: score.complexity,
@@ -708,41 +742,65 @@ struct Score {
     bool_ops: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct WalkContext {
+    depth: usize,
+    in_bool_chain: bool,
+    is_else_if: bool,
+    in_if_else_clause: bool,
+    is_dart_handler: bool,
+}
+
 fn measure_node(
     node: Node<'_>,
     root_id: usize,
     language: Language,
     source: &str,
-    depth: usize,
+    ctx: WalkContext,
     score: &mut Score,
 ) {
     if node.id() != root_id && is_function(language, node.kind()) {
         return;
     }
-    score.complexity += decision_count(node, language, source);
-    if is_boolean_chain_root(node, language, source) {
+    let is_bool = is_boolean_operator(node, language, source);
+    score.complexity += decision_count(node, language, source, ctx.is_dart_handler);
+    if is_bool && !ctx.in_bool_chain {
         score.bool_ops = score
             .bool_ops
             .max(boolean_operators_in_chain(node, root_id, language, source));
     }
-    let opens = opens_depth(node, language) && !is_else_if(node);
-    let next_depth = depth + usize::from(opens);
+    let opens = opens_depth(node, language) && !ctx.is_else_if;
+    let next_depth = ctx.depth + usize::from(opens);
     score.depth = score.depth.max(next_depth);
+    let child_in_bool = if is_bool {
+        true
+    } else if node.kind() == "parenthesized_expression" {
+        ctx.in_bool_chain
+    } else {
+        false
+    };
+    let is_if = matches!(node.kind(), "if_statement" | "if_expression");
+    let if_alt = is_if
+        .then(|| node.child_by_field_name("alternative").map(|n| n.id()))
+        .flatten();
+    let is_dart_try = language == Language::Dart && node.kind() == "try_statement";
+    let dart_try_body = is_dart_try
+        .then(|| node.child_by_field_name("body").map(|n| n.id()))
+        .flatten();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        measure_node(child, root_id, language, source, next_depth, score);
+        let child_is_if = matches!(child.kind(), "if_statement" | "if_expression");
+        let child_ctx = WalkContext {
+            depth: next_depth,
+            in_bool_chain: child_in_bool,
+            is_else_if: child_is_if && (ctx.in_if_else_clause || if_alt == Some(child.id())),
+            in_if_else_clause: is_if && child.kind() == "else_clause",
+            is_dart_handler: is_dart_try
+                && child.kind() == "block"
+                && dart_try_body != Some(child.id()),
+        };
+        measure_node(child, root_id, language, source, child_ctx, score);
     }
-}
-
-fn is_boolean_chain_root(node: Node<'_>, language: Language, source: &str) -> bool {
-    if !is_boolean_operator(node, language, source) {
-        return false;
-    }
-    let mut parent = node.parent();
-    while parent.is_some_and(|item| item.kind() == "parenthesized_expression") {
-        parent = parent.and_then(|item| item.parent());
-    }
-    !parent.is_some_and(|item| is_boolean_operator(item, language, source))
 }
 
 fn boolean_operators_in_chain(
@@ -990,17 +1048,22 @@ fn boolean_operator_count(node: Node<'_>, language: Language, source: &str) -> u
     usize::from(is_boolean_operator(node, language, source))
 }
 
-fn decision_count(node: Node<'_>, language: Language, source: &str) -> usize {
+fn decision_count(
+    node: Node<'_>,
+    language: Language,
+    source: &str,
+    dart_handler: bool,
+) -> usize {
     if language == Language::Rust && node.kind() == "let_chain" {
         return let_chain_operators(node);
     }
-    usize::from(is_decision(node, language, source))
+    usize::from(is_decision(node, language, source, dart_handler))
 }
 
-fn is_decision(node: Node<'_>, language: Language, source: &str) -> bool {
+fn is_decision(node: Node<'_>, language: Language, source: &str, dart_handler: bool) -> bool {
     match language {
         Language::JavaScript | Language::TypeScript | Language::Tsx => js_decision(node, source),
-        Language::Dart => dart_decision(node, source),
+        Language::Dart => dart_decision(node, source, dart_handler),
         Language::Rust => rust_decision(node, source),
         Language::Python => python_decision(node, source),
         Language::Go => go_decision(node, source),
@@ -1019,7 +1082,7 @@ fn js_decision(node: Node<'_>, source: &str) -> bool {
     }
 }
 
-fn dart_decision(node: Node<'_>, source: &str) -> bool {
+fn dart_decision(node: Node<'_>, source: &str, dart_handler: bool) -> bool {
     match node.kind() {
         "if_statement"
         | "if_element"
@@ -1029,7 +1092,7 @@ fn dart_decision(node: Node<'_>, source: &str) -> bool {
         | "do_statement"
         | "switch_statement_case"
         | "conditional_expression" => true,
-        "block" => is_dart_handler(node),
+        "block" => dart_handler,
         "switch_expression_case" => !is_default_arm(node, source),
         "logical_and_expression" | "logical_or_expression" | "if_null_expression" => true,
         "assignment_expression" => has_operator(node, source, &["??="]),
@@ -1039,9 +1102,9 @@ fn dart_decision(node: Node<'_>, source: &str) -> bool {
 
 /// Every `block` child of a Dart `try_statement` other than its `body` is a
 /// handler: `on T {}` has no `catch_clause`, so counting that node misses it.
-pub(crate) fn is_dart_handler(node: Node<'_>) -> bool {
+pub(crate) fn is_dart_handler(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
     node.kind() == "block"
-        && node.parent().is_some_and(|parent| {
+        && parent.is_some_and(|parent| {
             parent.kind() == "try_statement"
                 && parent
                     .child_by_field_name("body")
@@ -1163,30 +1226,17 @@ fn opens_depth(node: Node<'_>, language: Language) -> bool {
     }
 }
 
-fn is_else_if(node: Node<'_>) -> bool {
-    if !matches!(node.kind(), "if_statement" | "if_expression") {
-        return false;
-    }
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    if matches!(parent.kind(), "if_statement" | "if_expression") {
-        return parent
-            .child_by_field_name("alternative")
-            .is_some_and(|item| item.id() == node.id());
-    }
-    parent.kind() == "else_clause"
-        && parent
-            .parent()
-            .is_some_and(|item| matches!(item.kind(), "if_statement" | "if_expression"))
-}
-
-fn function_name(node: Node<'_>, language: Language, source: &str) -> String {
+fn function_name(
+    node: Node<'_>,
+    ancestors: &[Node<'_>],
+    language: Language,
+    source: &str,
+) -> String {
     if let Some(name) = direct_name(node, source) {
-        return qualify_method(node, language, name, source);
+        return qualify_method(node, ancestors, language, name, source);
     }
     let mut child = node;
-    while let Some(item) = child.parent() {
+    for &item in ancestors.iter().rev() {
         if is_function(language, item.kind()) {
             break;
         }
@@ -1244,8 +1294,14 @@ fn descendant_field<'a>(node: Node<'a>, field: &str) -> Option<Node<'a>> {
     found
 }
 
-fn qualify_method(node: Node<'_>, language: Language, name: &str, source: &str) -> String {
-    if !is_method(node, language) {
+fn qualify_method(
+    node: Node<'_>,
+    ancestors: &[Node<'_>],
+    language: Language,
+    name: &str,
+    source: &str,
+) -> String {
+    if !is_method(node, ancestors, language) {
         return name.to_owned();
     }
     if language == Language::Go {
@@ -1268,19 +1324,17 @@ fn qualify_method(node: Node<'_>, language: Language, name: &str, source: &str) 
         Language::Rust => &["impl_item"],
         _ => return name.to_owned(),
     };
-    let mut parent = node.parent();
-    while let Some(item) = parent {
+    for &item in ancestors.iter().rev() {
         if type_kinds.contains(&item.kind())
             && let Some(owner) = type_owner(item, language, source)
         {
             return format!("{owner}.{name}");
         }
-        parent = item.parent();
     }
     name.to_owned()
 }
 
-fn is_method(node: Node<'_>, language: Language) -> bool {
+fn is_method(node: Node<'_>, ancestors: &[Node<'_>], language: Language) -> bool {
     if matches!(
         node.kind(),
         "method_definition" | "method_declaration" | "getter_declaration" | "setter_declaration"
@@ -1288,9 +1342,14 @@ fn is_method(node: Node<'_>, language: Language) -> bool {
         return true;
     }
     if language == Language::Python && node.kind() == "function_definition" {
-        return has_ancestor(node, "class_definition");
+        return ancestors
+            .iter()
+            .rev()
+            .any(|item| item.kind() == "class_definition");
     }
-    language == Language::Rust && node.kind() == "function_item" && has_ancestor(node, "impl_item")
+    language == Language::Rust
+        && node.kind() == "function_item"
+        && ancestors.iter().rev().any(|item| item.kind() == "impl_item")
 }
 
 fn type_owner<'a>(node: Node<'_>, language: Language, source: &'a str) -> Option<&'a str> {
@@ -1301,17 +1360,6 @@ fn type_owner<'a>(node: Node<'_>, language: Language, source: &'a str) -> Option
             .ok();
     }
     direct_name(node, source)
-}
-
-fn has_ancestor(node: Node<'_>, kind: &str) -> bool {
-    let mut parent = node.parent();
-    while let Some(item) = parent {
-        if item.kind() == kind {
-            return true;
-        }
-        parent = item.parent();
-    }
-    false
 }
 
 fn receiver_type(node: Node<'_>, source: &str) -> Option<String> {
@@ -1386,36 +1434,62 @@ fn receiver_parameter(node: Node<'_>, source: &str) -> bool {
         || text.starts_with("this:")
 }
 
-/// Line starts and comment ranges of one parsed source, built once so that
-/// `lines` costs each function only its own lines instead of a rescan of the
-/// whole source.
+/// Line starts, comment ranges, and a prefix sum of significant lines of one
+/// parsed source, built once so that `lines` costs each function O(1) for its
+/// interior lines and checks at most its first and last lines against its own
+/// comments.
 struct LineIndex {
     /// Byte offset of each line's first byte.
     starts: Vec<usize>,
     /// Every comment node, in source order and never overlapping.
     comments: Vec<(usize, usize)>,
+    /// `prefix[i]` is the number of significant lines in `1..=i` (1-based)
+    /// against all comments in the file.
+    prefix: Vec<usize>,
 }
 
 impl LineIndex {
-    fn new(source: &str, root: Node<'_>) -> Self {
-        let starts = std::iter::once(0)
+    fn new(source: &str, comments: Vec<(usize, usize)>) -> Self {
+        let starts: Vec<usize> = std::iter::once(0)
             .chain(source.match_indices('\n').map(|(index, _)| index + 1))
             .filter(|start| *start < source.len())
             .collect();
-        let mut comments = Vec::new();
-        walk_tree(root, |step| match step {
-            Step::Enter(node, _) if node.kind().ends_with("comment") => {
-                comments.push((node.start_byte(), node.end_byte()));
-                false
+        let mut prefix = Vec::with_capacity(starts.len() + 1);
+        prefix.push(0);
+        let mut comment_index = 0;
+        let mut count = 0;
+        for (index, &line_start) in starts.iter().enumerate() {
+            let line_end = starts.get(index + 1).copied().unwrap_or(source.len());
+            while comment_index < comments.len() && comments[comment_index].1 <= line_start {
+                comment_index += 1;
             }
-            _ => true,
-        });
-        Self { starts, comments }
+            let mut nearby_end = comment_index;
+            while nearby_end < comments.len() && comments[nearby_end].0 < line_end {
+                nearby_end += 1;
+            }
+            if line_has_code(
+                line_start,
+                &source[line_start..line_end],
+                &comments[comment_index..nearby_end],
+            ) {
+                count += 1;
+            }
+            prefix.push(count);
+        }
+        Self {
+            starts,
+            comments,
+            prefix,
+        }
     }
 
     /// Lines `start..=end` (1-based) of `node` that hold a non-whitespace byte
     /// outside the comments inside `node`.
     fn significant_lines(&self, source: &str, start: usize, end: usize, node: Node<'_>) -> usize {
+        let end = end.min(self.starts.len());
+        if start > end {
+            return 0;
+        }
         let first = self
             .comments
             .partition_point(|(comment, _)| *comment < node.start_byte());
@@ -1423,13 +1497,20 @@ impl LineIndex {
             .comments
             .partition_point(|(_, comment)| *comment <= node.end_byte());
         let comments = &self.comments[first..last.max(first)];
-        (start..=end.min(self.starts.len()))
-            .filter(|line| {
-                let line_start = self.starts[line - 1];
-                let line_end = self.starts.get(*line).copied().unwrap_or(source.len());
-                line_has_code(line_start, &source[line_start..line_end], comments)
-            })
-            .count()
+        let check = |line: usize| {
+            let line_start = self.starts[line - 1];
+            let line_end = self.starts.get(line).copied().unwrap_or(source.len());
+            usize::from(line_has_code(
+                line_start,
+                &source[line_start..line_end],
+                comments,
+            ))
+        };
+        if start == end {
+            return check(start);
+        }
+        let interior = self.prefix[end - 1] - self.prefix[start];
+        check(start) + interior + check(end)
     }
 }
 
@@ -1629,7 +1710,7 @@ fn measure_template_unit(
         depth: 0,
         bool_ops: 0,
     };
-    walk.score(node, 0, &mut score)?;
+    walk.score(node, None, 0, &mut score)?;
     let mut unit = template_metrics(template_unit_name(node, source), node, &score);
     if root {
         unit.line = 1;
@@ -1678,7 +1759,13 @@ fn template_metrics(function: String, node: Node<'_>, score: &Score) -> Function
 impl TemplateWalk<'_> {
     /// Leaves out scripts, styles, and the units inside this one, the same
     /// parts `svelte_units` leaves out of the unit's height.
-    fn score(&mut self, node: Node<'_>, depth: usize, score: &mut Score) -> Option<()> {
+    fn score(
+        &mut self,
+        node: Node<'_>,
+        parent: Option<Node<'_>>,
+        depth: usize,
+        score: &mut Score,
+    ) -> Option<()> {
         match node.kind() {
             "script_element" | "style_element" => return Some(()),
             "snippet_statement" if node.id() != self.unit_id => return Some(()),
@@ -1687,7 +1774,8 @@ impl TemplateWalk<'_> {
                 score.complexity += 1;
             }
             "svelte_raw_text" => {
-                let (expression, cached) = score_expression(node, self.source, self.script)?;
+                let (expression, cached) =
+                    score_expression(node, parent, self.source, self.script)?;
                 if let Some(parsed) = cached {
                     self.expressions.insert(node.id(), parsed);
                 }
@@ -1700,7 +1788,7 @@ impl TemplateWalk<'_> {
         score.depth = score.depth.max(next_depth);
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.score(child, next_depth, score)?;
+            self.score(child, Some(node), next_depth, score)?;
         }
         Some(())
     }
@@ -1741,9 +1829,9 @@ impl Wrapper {
 /// The wrappers to try for a template text, in order, and the one whose
 /// error-recovered tree is scored when none parses cleanly. An `{#each}`
 /// binding can end with a key, `item (item.id)`, which parses only as a call.
-fn template_wrappers(node: Node<'_>) -> (&'static [Wrapper], Wrapper) {
+fn template_wrappers(node: Node<'_>, parent: Option<Node<'_>>) -> (&'static [Wrapper], Wrapper) {
     use Wrapper::{Declaration, Expression, Parameters, Spread};
-    let Some(parent) = node.parent() else {
+    let Some(parent) = parent else {
         return (&[Expression, Parameters, Declaration], Expression);
     };
     let roles: &'static [Wrapper] = match parent.kind() {
@@ -1813,12 +1901,13 @@ fn parse_template_expression(
 /// `Wrapper::Expression` so the cognitive walk can reuse it.
 fn score_expression(
     node: Node<'_>,
+    parent: Option<Node<'_>>,
     source: &str,
     script: Language,
 ) -> Option<(Score, Option<ParsedExpression>)> {
     let text = node_text(node, source);
     let grammar = script.grammar_kind();
-    let (wrappers, fallback) = template_wrappers(node);
+    let (wrappers, fallback) = template_wrappers(node, parent);
     let (wrapper, parsed) = parse_template_expression(text, grammar, wrappers, fallback)?;
     if exceeds_depth_limit(&parsed.tree, parsed.range.clone()) {
         return None;
@@ -1828,23 +1917,42 @@ fn score_expression(
         depth: 0,
         bool_ops: 0,
     };
-    score_expression_node(parsed.tree.root_node(), &parsed.wrapped, script, &mut score);
+    score_expression_node(
+        parsed.tree.root_node(),
+        &parsed.wrapped,
+        script,
+        false,
+        &mut score,
+    );
     let cached = (wrapper == Wrapper::Expression).then_some(parsed);
     Some((score, cached))
 }
 
-fn score_expression_node(node: Node<'_>, source: &str, script: Language, score: &mut Score) {
+fn score_expression_node(
+    node: Node<'_>,
+    source: &str,
+    script: Language,
+    in_bool_chain: bool,
+    score: &mut Score,
+) {
     let operator = is_boolean_operator(node, script, source);
     score.complexity += usize::from(operator || is_conditional_expression(node.kind()));
-    if is_boolean_chain_root(node, script, source) {
+    if operator && !in_bool_chain {
         score.bool_ops =
             score
                 .bool_ops
                 .max(boolean_operators_in_chain(node, node.id(), script, source));
     }
+    let child_in_bool = if operator {
+        true
+    } else if node.kind() == "parenthesized_expression" {
+        in_bool_chain
+    } else {
+        false
+    };
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        score_expression_node(child, source, script, score);
+        score_expression_node(child, source, script, child_in_bool, score);
     }
 }
 
@@ -2293,6 +2401,42 @@ class Screen {
             .collect::<Vec<_>>();
         assert_eq!(names, ["<template>", "kept"]);
         assert_eq!(damaged.unmeasured, [Unmeasured::ScriptBlock]);
+    }
+
+    #[test]
+    fn line_index_prefix_matches_boundary_and_interior_comments() {
+        let source = "\
+/* before */ function outer() { // trailing
+  // comment-only line
+  const inner = () => {
+    /* block
+       comment */
+    return 1;
+  };
+  return inner();
+} /* after */
+";
+        let parsed = parse_source(Language::JavaScript, source).unwrap();
+        let names = parsed
+            .functions
+            .iter()
+            .map(|item| (item.function.as_str(), item.lines))
+            .collect::<Vec<_>>();
+        assert_eq!(names, [("outer", 6), ("inner", 3)]);
+    }
+
+    #[test]
+    fn left_out_nested_callbacks_keep_names_and_measure_without_parent_walks() {
+        let n = 200;
+        let source = format!(
+            "const top = {};\n",
+            "f(()=>".repeat(n) + &"!".repeat(MAX_SYNTAX_DEPTH + 100) + "x" + &")".repeat(n)
+        );
+        let parsed = parse_source(Language::JavaScript, &source).unwrap();
+        assert_eq!(parsed.functions.len(), 0);
+        assert_eq!(parsed.left_out.len(), n);
+        assert!(parsed.left_out.iter().all(|item| item.function == "<anonymous>"));
+        assert_eq!(parsed.unmeasured, [Unmeasured::TooDeep]);
     }
 
     #[test]

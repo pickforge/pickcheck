@@ -650,9 +650,11 @@ DETAILS pickcheck check --changed --verbose <file>
   joined by `; `. The `pickcheck` binary measures on a 64 MiB stack, which
   holds any unit within this limit. A library caller of
   `parse_source` or `scan` gets that guarantee only inside
-  `on_measurement_stack`. Known limit: a Svelte file with millions of nested
+  `on_measurement_stack`. Known limits: a Svelte file with millions of nested
   template literals still overflows the stack inside the grammar's scanner,
-  before any tree exists (#66).
+  before any tree exists (#66), and deeply nested Svelte elements (thousands of
+  nested tags) spend seconds inside `tree-sitter-svelte-ng`'s parser before
+  PickCheck walks the tree.
 
 ### Baseline (`--base`)
 
