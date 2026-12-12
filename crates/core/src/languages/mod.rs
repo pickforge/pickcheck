@@ -11,6 +11,7 @@ mod java;
 mod javascript;
 mod kotlin;
 mod python;
+mod ruby;
 mod rust;
 mod shell;
 mod svelte;
@@ -216,7 +217,7 @@ impl LanguageDef {
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 15;
+pub(crate) const COUNT: usize = 16;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -234,6 +235,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &csharp::DEF,
     &c::DEF,
     &cpp::DEF,
+    &ruby::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -279,7 +281,8 @@ mod tests {
                 | Language::Java
                 | Language::CSharp
                 | Language::C
-                | Language::Cpp => true,
+                | Language::Cpp
+                | Language::Ruby => true,
             };
             assert!(matched);
             for ext in def.extensions {

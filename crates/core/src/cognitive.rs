@@ -231,7 +231,10 @@ impl Walk<'_, '_> {
             }
             let field = node.field_name_for_child(index as u32);
             let header = match field {
-                Some(field) => HEADER_FIELDS.contains(&field),
+                Some(field) => {
+                    HEADER_FIELDS.contains(&field)
+                        || (node.kind() == "rescue_modifier" && field == "body")
+                }
                 None => self.unfielded_header(node, child, named_index, seen_body),
             };
             seen_body |= field.is_some() && !header;
@@ -353,7 +356,7 @@ impl Walk<'_, '_> {
             anonymous_child(owner, &["else"]).unwrap_or(alternative)
         };
         match alternative.kind() {
-            "elif_clause" => {
+            "elif_clause" | "elsif" => {
                 self.add(alternative, 1, "else if", None);
                 return self.visit_if(alternative, level);
             }

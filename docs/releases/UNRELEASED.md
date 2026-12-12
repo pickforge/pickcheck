@@ -66,6 +66,12 @@ alongside signed self-update hardening and compatibility aliases for existing
   `case` labels (excluding `default`), `try`/`catch`, ternaries, `goto`, and
   `&&`/`||` (plus C++ `and`/`or`) sequences, with `languages.c.limits` and
   `languages.cpp.limits` overrides (#55).
+- Added Ruby (`.rb`) language support using `tree-sitter-ruby` 0.23.1,
+  covering methods, singleton methods, stabby lambdas (`->`), `if`/`elsif`/
+  `else`/`unless`, postfix `if`/`unless`/`while`/`until`/`rescue` modifiers,
+  `for`/`while`/`until`, `case`/`when` and `case`/`in` pattern matching
+  (excluding `else`), `begin`/`rescue`, ternaries, and `&&`/`||`/`and`/`or`/
+  `&&=`/`||=` sequences, with `languages.ruby.limits` overrides (#55).
 
 ## Validation
 
