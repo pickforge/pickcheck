@@ -140,3 +140,25 @@ jobs:
       - run: cargo test -p pickcheck-core --test corpus --release --locked -- --ignored
         env:
           PICKCHECK_CORPUS_DIR: ${{ runner.temp }}/corpus
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-05-25
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}-${{ runner.arch }}
+      - name: Install pinned cargo-fuzz
+        run: |
+          if ! command -v cargo-fuzz >/dev/null 2>&1; then
+            cargo install --locked cargo-fuzz@0.13.2
+          fi
+      - run: scripts/fuzz.sh

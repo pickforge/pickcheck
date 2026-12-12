@@ -1664,18 +1664,36 @@ snapshot. Add `PICKCHECK_CORPUS_LISTING=<file>` to write one line per measured
 function. When only a digest moves, write a listing from each build and compare
 the two with `diff`. Plain `cargo test` never fetches the corpus.
 
+The `fuzz` CI job runs a standalone `cargo-fuzz` target (`fuzz/`, excluded from
+the workspace) that feeds arbitrary bytes to `parse_source` on a 64 MiB
+measurement stack, with the first byte selecting the language. `scripts/fuzz.sh`
+seeds a temporary corpus from `tests/fixtures/<language>/` (prefixing each
+fixture with its language selector byte), compiles the tree-sitter C parsers
+with `clang` and `-fsanitize=address,fuzzer-no-link` so C branches guide
+mutations and run under AddressSanitizer, and runs `parse_source` on a pinned
+nightly (`nightly-2026-05-25`) with a fixed seed (`1592590420`) and iteration
+count (`1500`), verifying `fuzz/Cargo.lock` with `--locked` before building:
+
+```sh
+scripts/fuzz.sh
+```
+
+Override `FUZZ_RUNS`, `FUZZ_SEED`, `FUZZ_TOOLCHAIN`, or pass extra libFuzzer
+flags after `scripts/fuzz.sh` for longer local campaigns.
+
 ## Layout
 
 ```
-Cargo.toml                 # workspace
+Cargo.toml                 # workspace (excludes fuzz/)
 crates/core/               # pickcheck-core: parsing, metrics, config, diff spans
 crates/cli/                # pickcheck: clap CLI, hooks, doctor
+fuzz/                      # standalone cargo-fuzz target for parse_source
 config.default.json
 docs/spec.md  docs/hooks.md
 docs/assets/branding/      # PickCheck marks, README art, social card
 tests/fixtures/<language>/
 tests/corpus/              # pinned corpus manifest and snapshot
-scripts/fetch-corpus.sh  scripts/update-manifest.sh
+scripts/fetch-corpus.sh  scripts/fuzz.sh  scripts/update-manifest.sh
 .github/workflows/{ci,release}.yml
 clippy.toml  osv-scanner.toml
 ```

@@ -239,6 +239,7 @@ cargo test --workspace --locked --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -- check crates
 cargo llvm-cov --workspace --locked --fail-under-lines 97
+scripts/fuzz.sh
 ```
 
 ## License
