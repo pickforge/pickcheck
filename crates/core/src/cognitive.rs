@@ -3,11 +3,14 @@
 //! one in `language.rs`: the two count different things and must not share
 //! classification.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 use crate::language::{
-    Language, Wrapper, exceeds_depth_limit, is_dart_handler, is_function, node_text,
+    Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
+    node_text, parse_tree,
 };
 
 /// One cognitive increment: where it sits in the file (1-based line, and
@@ -495,6 +498,7 @@ pub(crate) fn measure_template_unit(
     source: &str,
     script: Language,
     root: bool,
+    expressions: &HashMap<usize, ParsedExpression>,
     trace: Option<&mut Vec<Increment>>,
 ) -> usize {
     let mut template = Template {
@@ -502,6 +506,7 @@ pub(crate) fn measure_template_unit(
         script,
         unit_id: unit.id(),
         root,
+        expressions,
         score: 0,
         trace,
     };
@@ -509,16 +514,17 @@ pub(crate) fn measure_template_unit(
     template.score
 }
 
-struct Template<'s, 't> {
+struct Template<'s, 'e, 't> {
     source: &'s str,
     script: Language,
     unit_id: usize,
     root: bool,
+    expressions: &'e HashMap<usize, ParsedExpression>,
     score: usize,
     trace: Option<&'t mut Vec<Increment>>,
 }
 
-impl Template<'_, '_> {
+impl Template<'_, '_, '_> {
     /// The only place the score grows outside template expressions, which
     /// record through their own walk.
     fn add(&mut self, node: Node<'_>, add: usize, construct: &'static str, nesting: Option<usize>) {
@@ -575,31 +581,45 @@ impl Template<'_, '_> {
     }
 
     /// Scores the text of one `svelte_raw_text` node, parsed behind the
-    /// expression wrapper.
+    /// expression wrapper. Reuses the tree parsed by `language::score_expression`
+    /// whenever it already used `Wrapper::Expression`.
     fn expression(&mut self, node: Node<'_>, level: usize) -> usize {
+        if let Some(parsed) = self.expressions.get(&node.id()) {
+            return self.score_parsed_expression(node, parsed, level);
+        }
         let (wrapped, range) = Wrapper::Expression.wrap(node_text(node, self.source));
+        let Ok(tree) = parse_tree(self.script.grammar_kind(), &wrapped) else {
+            return 0;
+        };
+        if exceeds_depth_limit(&tree, range.clone()) {
+            return 0;
+        }
+        let parsed = ParsedExpression {
+            tree,
+            wrapped,
+            range,
+        };
+        self.score_parsed_expression(node, &parsed, level)
+    }
+
+    fn score_parsed_expression(
+        &mut self,
+        node: Node<'_>,
+        parsed: &ParsedExpression,
+        level: usize,
+    ) -> usize {
         let start = node.start_position();
         let origin = Origin {
             row: start.row,
             column: start.column,
-            skip: range.start,
+            skip: parsed.range.start,
         };
-        let mut parser = Parser::new();
-        if parser.set_language(&self.script.grammar()).is_err() {
-            return 0;
-        }
-        let Some(tree) = parser.parse(&wrapped, None) else {
-            return 0;
-        };
-        if exceeds_depth_limit(&tree, range) {
-            return 0;
-        }
-        let Some(function) = first_function(tree.root_node(), self.script) else {
+        let Some(function) = first_function(parsed.tree.root_node(), self.script) else {
             return 0;
         };
         let mut walk = Walk {
             language: self.script,
-            source: &wrapped,
+            source: &parsed.wrapped,
             root_id: function.id(),
             template: true,
             score: 0,

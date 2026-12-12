@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range, path::Path};
+use std::{cell::RefCell, collections::HashMap, fmt, ops::Range, path::Path};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -122,17 +122,55 @@ impl Language {
         }
     }
 
-    pub(crate) fn grammar(self) -> TsLanguage {
+    pub(crate) fn grammar_kind(self) -> Grammar {
         match self {
-            Self::JavaScript | Self::Svelte => tree_sitter_javascript::LANGUAGE.into(),
+            Self::JavaScript | Self::Svelte => Grammar::JavaScript,
+            Self::TypeScript => Grammar::TypeScript,
+            Self::Tsx => Grammar::Tsx,
+            Self::Dart => Grammar::Dart,
+            Self::Rust => Grammar::Rust,
+            Self::Python => Grammar::Python,
+            Self::Go => Grammar::Go,
+        }
+    }
+
+    pub(crate) fn grammar(self) -> TsLanguage {
+        self.grammar_kind().ts_language()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grammar {
+    JavaScript = 0,
+    TypeScript = 1,
+    Tsx = 2,
+    Svelte = 3,
+    Dart = 4,
+    Rust = 5,
+    Python = 6,
+    Go = 7,
+}
+
+impl Grammar {
+    const COUNT: usize = 8;
+
+    fn ts_language(self) -> TsLanguage {
+        match self {
+            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Self::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
             Self::Dart => tree_sitter_dart::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
         }
     }
+}
+
+thread_local! {
+    static PARSERS: RefCell<[Option<Parser>; Grammar::COUNT]> =
+        const { RefCell::new([const { None }; Grammar::COUNT]) };
 }
 
 pub fn grammar_inventory() -> Vec<GrammarInfo> {
@@ -443,14 +481,24 @@ pub fn on_measurement_stack<T: Send>(task: impl FnOnce() -> T + Send) -> std::io
     })
 }
 
-pub(crate) fn parse_tree(grammar: &TsLanguage, source: &str) -> Result<Tree> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(grammar)
-        .context("incompatible tree-sitter grammar")?;
-    parser
-        .parse(source, None)
-        .context("tree-sitter parser returned no tree")
+pub(crate) fn parse_tree(grammar: Grammar, source: &str) -> Result<Tree> {
+    PARSERS.with(|parsers| {
+        let mut parsers = parsers.borrow_mut();
+        let slot = &mut parsers[grammar as usize];
+        let parser = match slot {
+            Some(parser) => parser,
+            None => {
+                let mut parser = Parser::new();
+                parser
+                    .set_language(&grammar.ts_language())
+                    .context("incompatible tree-sitter grammar")?;
+                slot.insert(parser)
+            }
+        };
+        parser
+            .parse(source, None)
+            .context("tree-sitter parser returned no tree")
+    })
 }
 
 /// Whether the nodes inside `range` reach more than `MAX_SYNTAX_DEPTH` levels
@@ -597,7 +645,7 @@ fn parse_with_offset(
     offset: Offset,
     mut trace: Option<&mut Vec<TracedUnit>>,
 ) -> Result<ParsedSource> {
-    let tree = parse_tree(&language.grammar(), source)?;
+    let tree = parse_tree(language.grammar_kind(), source)?;
     let lines = LineIndex::new(source, tree.root_node());
     let mut parsed = ParsedSource::default();
     for (node, height) in function_units(tree.root_node(), language) {
@@ -1404,7 +1452,7 @@ pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
 }
 
 fn parse_svelte(source: &str, mut trace: Option<&mut Vec<TracedUnit>>) -> Result<ParsedSource> {
-    let tree = parse_tree(&tree_sitter_svelte_ng::LANGUAGE.into(), source)?;
+    let tree = parse_tree(Grammar::Svelte, source)?;
     let root = tree.root_node();
     let units = svelte_units(root, source);
     let mut parsed = ParsedSource::default();
@@ -1541,6 +1589,15 @@ fn script_language(tag: Node<'_>, source: &str) -> Language {
 
 const TEMPLATE_BLOCKS: [&str; 3] = ["if_statement", "each_statement", "await_statement"];
 
+/// A Svelte template expression already parsed behind `Wrapper::Expression`,
+/// shared between the complexity and cognitive walks so the same expression is
+/// not parsed twice.
+pub(crate) struct ParsedExpression {
+    pub(crate) tree: Tree,
+    pub(crate) wrapped: String,
+    pub(crate) range: Range<usize>,
+}
+
 /// The template walks of one unit. `script` is the grammar of the component's
 /// `<script>`, which also parses template expressions. `root` marks the
 /// document, whose walk leaves out the blocks that form their own units.
@@ -1549,6 +1606,7 @@ struct TemplateWalk<'s> {
     script: Language,
     unit_id: usize,
     root: bool,
+    expressions: HashMap<usize, ParsedExpression>,
 }
 
 /// `None` when an expression in the unit is too deep to measure.
@@ -1559,11 +1617,12 @@ fn measure_template_unit(
     root: bool,
     trace: Option<&mut Vec<TracedUnit>>,
 ) -> Option<FunctionMetrics> {
-    let walk = TemplateWalk {
+    let mut walk = TemplateWalk {
         source,
         script,
         unit_id: node.id(),
         root,
+        expressions: HashMap::new(),
     };
     let mut score = Score {
         complexity: 1,
@@ -1577,7 +1636,7 @@ fn measure_template_unit(
         unit.end_line = source.lines().count().max(1);
     }
     measure_cognitive(&mut unit, trace, |sink| {
-        cognitive::measure_template_unit(node, source, script, root, sink)
+        cognitive::measure_template_unit(node, source, script, root, &walk.expressions, sink)
     });
     Some(unit)
 }
@@ -1619,7 +1678,7 @@ fn template_metrics(function: String, node: Node<'_>, score: &Score) -> Function
 impl TemplateWalk<'_> {
     /// Leaves out scripts, styles, and the units inside this one, the same
     /// parts `svelte_units` leaves out of the unit's height.
-    fn score(&self, node: Node<'_>, depth: usize, score: &mut Score) -> Option<()> {
+    fn score(&mut self, node: Node<'_>, depth: usize, score: &mut Score) -> Option<()> {
         match node.kind() {
             "script_element" | "style_element" => return Some(()),
             "snippet_statement" if node.id() != self.unit_id => return Some(()),
@@ -1628,7 +1687,10 @@ impl TemplateWalk<'_> {
                 score.complexity += 1;
             }
             "svelte_raw_text" => {
-                let expression = score_expression(node, self.source, self.script)?;
+                let (expression, cached) = score_expression(node, self.source, self.script)?;
+                if let Some(parsed) = cached {
+                    self.expressions.insert(node.id(), parsed);
+                }
                 score.complexity += expression.complexity;
                 score.bool_ops = score.bool_ops.max(expression.bool_ops);
             }
@@ -1646,7 +1708,7 @@ impl TemplateWalk<'_> {
 
 /// How a template text is parsed: inside a function, so the script grammar
 /// accepts it, in the position its role in the Svelte tree gives it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wrapper {
     /// `return (…)`: an expression.
     Expression,
@@ -1702,29 +1764,63 @@ fn template_wrappers(node: Node<'_>) -> (&'static [Wrapper], Wrapper) {
     (roles, Expression)
 }
 
+fn parse_template_expression(
+    text: &str,
+    grammar: Grammar,
+    wrappers: &[Wrapper],
+    fallback: Wrapper,
+) -> Option<(Wrapper, ParsedExpression)> {
+    let mut fallback_parsed = None;
+    for &wrapper in wrappers {
+        let (wrapped, range) = wrapper.wrap(text);
+        let Ok(tree) = parse_tree(grammar, &wrapped) else {
+            continue;
+        };
+        let parsed = ParsedExpression {
+            tree,
+            wrapped,
+            range,
+        };
+        if !parsed.tree.root_node().has_error() {
+            return Some((wrapper, parsed));
+        }
+        if wrapper == fallback && fallback_parsed.is_none() {
+            fallback_parsed = Some(parsed);
+        }
+    }
+    if let Some(parsed) = fallback_parsed {
+        return Some((fallback, parsed));
+    }
+    let (wrapped, range) = fallback.wrap(text);
+    let tree = parse_tree(grammar, &wrapped).ok()?;
+    Some((
+        fallback,
+        ParsedExpression {
+            tree,
+            wrapped,
+            range,
+        },
+    ))
+}
+
 /// Decisions (`complexity` without its base 1) and the widest boolean chain in
 /// one template text, parsed with the component's script grammar in the first
 /// of its wrappers that parses without `ERROR` or `MISSING` nodes, or else in
 /// its fallback wrapper. Functions in the text count inline, and so do the
 /// operator nodes that error recovery keeps inside an `ERROR` subtree. `None`
 /// when the text's own subtree is higher than `MAX_SYNTAX_DEPTH`; the wrapper's
-/// levels do not count.
-fn score_expression(node: Node<'_>, source: &str, script: Language) -> Option<Score> {
+/// levels do not count. Returns the parsed expression when it used
+/// `Wrapper::Expression` so the cognitive walk can reuse it.
+fn score_expression(
+    node: Node<'_>,
+    source: &str,
+    script: Language,
+) -> Option<(Score, Option<ParsedExpression>)> {
     let text = node_text(node, source);
-    let grammar = script.grammar();
+    let grammar = script.grammar_kind();
     let (wrappers, fallback) = template_wrappers(node);
-    let parse = |wrapper: Wrapper| {
-        let (wrapped, range) = wrapper.wrap(text);
-        parse_tree(&grammar, &wrapped)
-            .ok()
-            .map(|tree| (tree, wrapped, range))
-    };
-    let (tree, wrapped, range) = wrappers
-        .iter()
-        .filter_map(|&wrapper| parse(wrapper))
-        .find(|(tree, _, _)| !tree.root_node().has_error())
-        .or_else(|| parse(fallback))?;
-    if exceeds_depth_limit(&tree, range) {
+    let (wrapper, parsed) = parse_template_expression(text, grammar, wrappers, fallback)?;
+    if exceeds_depth_limit(&parsed.tree, parsed.range.clone()) {
         return None;
     }
     let mut score = Score {
@@ -1732,8 +1828,9 @@ fn score_expression(node: Node<'_>, source: &str, script: Language) -> Option<Sc
         depth: 0,
         bool_ops: 0,
     };
-    score_expression_node(tree.root_node(), &wrapped, script, &mut score);
-    Some(score)
+    score_expression_node(parsed.tree.root_node(), &parsed.wrapped, script, &mut score);
+    let cached = (wrapper == Wrapper::Expression).then_some(parsed);
+    Some((score, cached))
 }
 
 fn score_expression_node(node: Node<'_>, source: &str, script: Language, score: &mut Score) {

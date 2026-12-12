@@ -167,7 +167,7 @@ pub fn measure_budget(options: &BudgetOptions<'_>) -> Result<BudgetReport> {
         Some(root) => gitlinks(root)?,
         None => Vec::new(),
     };
-    let current = working_size(&scope, &classifier, &config, &submodules)?;
+    let current = working_size(&scope, &classifier, &submodules)?;
     let base = match options.base {
         Some(base) => Some(base_size(repo_root.as_deref(), &scope, base, &classifier)?),
         None => None,
@@ -192,7 +192,6 @@ pub fn measure_budget(options: &BudgetOptions<'_>) -> Result<BudgetReport> {
 fn working_size(
     scope: &Path,
     classifier: &Classifier,
-    config: &Config,
     submodules: &[PathBuf],
 ) -> Result<BudgetSize> {
     let mut size = BudgetSize::default();
@@ -202,7 +201,7 @@ fn working_size(
         return Ok(size);
     }
     let roots = [scope.to_path_buf()];
-    for file in collect_files(&roots, &classifier.match_base, config, submodules)? {
+    for file in collect_files(&roots, &classifier.match_base, &classifier.ignore, submodules)? {
         let Some(test) = classifier.classify(&file.path) else {
             continue;
         };
