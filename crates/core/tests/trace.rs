@@ -203,6 +203,24 @@ fn a_sequence_sits_at_its_operator() {
             (5, 15, "sequence ||"),
         ]
     );
+    let c = "int f(int a, int b, int c) {\n    return (a &&\n        b) ||\n        c && 0;\n}\n";
+    assert_eq!(
+        positions(Language::C, c),
+        [
+            (2, 15, "sequence &&"),
+            (3, 12, "sequence ||"),
+            (4, 11, "sequence &&"),
+        ]
+    );
+    let cpp = "bool f(bool a, bool b, bool c) {\n    return (a and\n        b) or\n        c && false;\n}\n";
+    assert_eq!(
+        positions(Language::Cpp, cpp),
+        [
+            (2, 15, "sequence and"),
+            (3, 12, "sequence or"),
+            (4, 11, "sequence &&"),
+        ]
+    );
 }
 
 #[test]
@@ -261,5 +279,15 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::CSharp, csharp),
         [(3, 9, "if"), (5, 11, "else if"), (7, 11, "else")]
+    );
+    let c = "int f(int a, int b) {\n    if (a) {\n        return 1;\n    } else if (b) {\n        return 2;\n    } else {\n        return 3;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::C, c),
+        [(2, 5, "if"), (4, 7, "else if"), (6, 7, "else")]
+    );
+    let cpp = "int f(bool a, bool b) {\n    if (a) {\n        return 1;\n    } else if (b) {\n        return 2;\n    } else {\n        return 3;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Cpp, cpp),
+        [(2, 5, "if"), (4, 7, "else if"), (6, 7, "else")]
     );
 }

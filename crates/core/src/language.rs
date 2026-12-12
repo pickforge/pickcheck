@@ -24,6 +24,8 @@ pub enum Language {
     Swift = 10,
     Java = 11,
     CSharp = 12,
+    C = 13,
+    Cpp = 14,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -619,7 +621,10 @@ fn measure_node(
         .then(|| node.child_by_field_name("body").map(|n| n.id()))
         .flatten();
     let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
+    for (index, child) in node.children(&mut cursor).enumerate() {
+        if skip_preproc_condition(node, index, child) {
+            continue;
+        }
         let child_is_if = matches!(child.kind(), "if_statement" | "if_expression");
         let child_ctx = WalkContext {
             depth: next_depth,
@@ -632,6 +637,15 @@ fn measure_node(
         };
         measure_node(child, root_id, language, source, child_ctx, score);
     }
+}
+
+/// Skips anonymous tokens and preprocessor `#if` / `#elif` condition
+/// expressions (compile-time guards, not runtime control flow) while still
+/// measuring branch bodies.
+pub(crate) fn skip_preproc_condition(node: Node<'_>, index: usize, child: Node<'_>) -> bool {
+    !child.is_named()
+        || (matches!(node.kind(), "preproc_if" | "preproc_elif")
+            && node.field_name_for_child(index as u32) == Some("condition"))
 }
 
 fn is_if_else_wrapper(
@@ -902,7 +916,9 @@ fn is_bodyless_declaration(
         .body_field_required_kinds
         .contains(&node.kind())
     {
-        return node.child_by_field_name("body").is_none();
+        return node.child_by_field_name("body").is_none()
+            && !(node.kind() == "function_definition"
+                && named_child_of_kinds(node, &["try_statement"]).is_some());
     }
     match node.kind() {
         "init_declaration" => return node.child_by_field_name("body").is_none(),
@@ -1033,21 +1049,33 @@ pub(crate) fn visit_unit_parts<'tree>(
         return;
     }
     if let Some(body_kind) = required_body_kind(language, node.kind()) {
-        if let Some(body) = named_child_of_kinds(node, &[body_kind]) {
-            if body_kind == "computed_property" {
-                if let Some(statements) = named_child_of_kinds(body, &["statements"]) {
-                    visit(statements);
-                }
-            } else {
-                visit(body);
-            }
+        if let Some(body) = required_body_node(node, body_kind) {
+            visit(body);
         }
         return;
     }
-    visit(node.child_by_field_name("body").unwrap_or(node));
+    visit(function_body_node(node));
     if language.def().redirected_function_wrapper.is_some() {
         visit_redirects(node, &mut visit);
     }
+}
+
+fn required_body_node<'tree>(node: Node<'tree>, body_kind: &str) -> Option<Node<'tree>> {
+    let body = named_child_of_kinds(node, &[body_kind])?;
+    if body_kind == "computed_property" {
+        return named_child_of_kinds(body, &["statements"]);
+    }
+    Some(body)
+}
+
+fn function_body_node<'tree>(node: Node<'tree>) -> Node<'tree> {
+    node.child_by_field_name("body")
+        .or_else(|| {
+            (node.kind() == "function_definition")
+                .then(|| named_child_of_kinds(node, &["try_statement"]))
+                .flatten()
+        })
+        .unwrap_or(node)
 }
 
 fn visit_redirects<'tree>(node: Node<'tree>, visit: &mut impl FnMut(Node<'tree>)) {
@@ -1263,6 +1291,11 @@ fn direct_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source
                 return named.utf8_text(source.as_bytes()).ok();
             }
         }
+        "function_definition" => {
+            if let Some(named) = c_declarator_name(node, source) {
+                return Some(named);
+            }
+        }
         _ => {}
     }
     matches!(
@@ -1372,6 +1405,7 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
     }
     let (name_field, value_field) = match node.kind() {
         "variable_declarator" | "initialized_variable_definition" => ("name", "value"),
+        "init_declarator" => ("declarator", "value"),
         "let_declaration" => ("pattern", "value"),
         "pair" => ("key", "value"),
         "assignment_expression" | "assignment_statement" => ("left", "right"),
@@ -1443,6 +1477,9 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     let def = language.def();
     if let Some(direct_kind) = def.direct_param_kind {
         return swift_parameter_count(node, direct_kind);
+    }
+    if matches!(language, Language::C | Language::Cpp) {
+        return c_parameter_count(node, def, source);
     }
     if matches!(
         node.kind(),
@@ -1526,6 +1563,120 @@ fn count_param_items(
         .iter()
         .filter(|child| !receiver_parameter(**child, language, source))
         .count()
+}
+
+fn c_function_declarator<'tree>(node: Node<'tree>) -> Option<Node<'tree>> {
+    let mut current = node.child_by_field_name("declarator")?;
+    let mut found = None;
+    loop {
+        if current.kind() == "function_declarator" {
+            found = Some(current);
+        }
+        let next = current.child_by_field_name("declarator").or_else(|| {
+            matches!(
+                current.kind(),
+                "parenthesized_declarator" | "reference_declarator" | "attributed_declarator"
+            )
+            .then(|| {
+                let mut cursor = current.walk();
+                current
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind().contains("declarator"))
+            })
+            .flatten()
+        });
+        match next {
+            Some(child) => current = child,
+            None => return found,
+        }
+    }
+}
+
+fn c_declarator_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source str> {
+    let mut target = c_function_declarator(node)
+        .and_then(|declarator| declarator.child_by_field_name("declarator"))
+        .or_else(|| node.child_by_field_name("declarator"))?;
+    while let Some(inner) = unwrap_c_name_declarator(target) {
+        target = inner;
+    }
+    if let Some(end) = c_operator_cast_end(target) {
+        let text = source.get(target.start_byte()..end)?.trim();
+        return (!text.is_empty()).then_some(text);
+    }
+    let text = target.utf8_text(source.as_bytes()).ok()?.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+fn unwrap_c_name_declarator<'tree>(node: Node<'tree>) -> Option<Node<'tree>> {
+    if matches!(
+        node.kind(),
+        "pointer_declarator" | "array_declarator"
+    ) {
+        return node.child_by_field_name("declarator");
+    }
+    if matches!(
+        node.kind(),
+        "parenthesized_declarator" | "reference_declarator" | "attributed_declarator"
+    ) {
+        let mut cursor = node.walk();
+        return node.named_children(&mut cursor).find(|child| {
+            !child.is_extra()
+                && !child.kind().contains("modifier")
+                && !child.kind().contains("attribute")
+        });
+    }
+    None
+}
+
+fn c_operator_cast_end(node: Node<'_>) -> Option<usize> {
+    let mut current = node;
+    while current.kind() == "qualified_identifier" {
+        current = current.child_by_field_name("name")?;
+    }
+    if current.kind() != "operator_cast" {
+        return None;
+    }
+    let mut decl = current.child_by_field_name("declarator")?;
+    loop {
+        if decl.kind() == "abstract_function_declarator" {
+            return Some(decl.start_byte());
+        }
+        let next = decl.child_by_field_name("declarator").or_else(|| {
+            let mut cursor = decl.walk();
+            decl.named_children(&mut cursor)
+                .find(|child| !child.is_extra() && child.kind().contains("declarator"))
+        });
+        match next {
+            Some(child) => decl = child,
+            None => return Some(current.child_by_field_name("type")?.end_byte()),
+        }
+    }
+}
+
+fn c_parameter_count(node: Node<'_>, def: &LanguageDef, source: &str) -> usize {
+    let params = if node.kind() == "lambda_expression" {
+        node.child_by_field_name("declarator")
+            .and_then(|declarator| declarator.child_by_field_name("parameters"))
+    } else {
+        c_function_declarator(node)
+            .and_then(|declarator| declarator.child_by_field_name("parameters"))
+    };
+    let Some(params) = params else {
+        return 0;
+    };
+    let mut cursor = params.walk();
+    let items: Vec<_> = params
+        .named_children(&mut cursor)
+        .filter(|child| def.param_item_kinds.contains(&child.kind()))
+        .collect();
+    if items.len() == 1
+        && items[0].kind() == "parameter_declaration"
+        && items[0].child_by_field_name("declarator").is_none()
+        && node_text(items[0], source).trim() == "void"
+    {
+        return 0;
+    }
+    items.len()
 }
 
 fn swift_parameter_count(node: Node<'_>, direct_kind: &str) -> usize {
@@ -2230,6 +2381,8 @@ mod tests {
                 "swift",
                 "java",
                 "csharp",
+                "c",
+                "cpp",
                 "svelte",
             ]
         );
@@ -2935,6 +3088,90 @@ public class Grid : IBase {
                 ("bareDel", 1, 0, 0, 0, 0),
                 ("inner", 1, 0, 0, 2, 0),
                 ("del", 1, 0, 0, 1, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn c_and_cpp_declarators_void_params_lambdas_and_alt_tokens() {
+        let c_source = r#"
+int proto(int a, int b);
+int no_params(void) { return 1; }
+int ptr_param(void *p) { return p != 0 ? 1 : 0; }
+int *returning_ptr(int self, /* note */ int b, ...) { return 0; }
+int (*returning_fn_ptr(int a))(int x, int y, int z) { return 0; }
+int (/* note */ paren_named)(int a) {
+#if A && B && C && D && E
+    return a;
+#elif F || G
+    return a > 0 ? a : 0;
+#else
+    return 0;
+#endif
+}
+"#;
+        let c_units: Vec<_> = parse_source(Language::C, c_source)
+            .unwrap()
+            .functions
+            .into_iter()
+            .map(|u| (u.function, u.complexity, u.cognitive, u.params, u.bool_ops))
+            .collect();
+        assert_eq!(
+            c_units,
+            [
+                ("no_params".into(), 1, 0, 0, 0),
+                ("ptr_param".into(), 2, 1, 1, 0),
+                ("returning_ptr".into(), 1, 0, 3, 0),
+                ("returning_fn_ptr".into(), 1, 0, 1, 0),
+                ("paren_named".into(), 2, 1, 1, 0),
+            ]
+        );
+
+        let cpp_source = r#"
+struct Box {
+    Box() = default;
+    Box(const Box&) = delete;
+    Box(int x) try {
+        if (x) {
+            throw x;
+        }
+    } catch (...) {}
+    explicit operator bool() const { return true; }
+    operator int*() const { return nullptr; }
+    int inline_method(int x = true ? 1 : 0) {
+#if A && B && C && D && E
+        return x;
+#endif
+    }
+    ~Box() {}
+};
+Box::operator int() const { return 1; }
+ns::Box::operator bool() const { return true; }
+int Box::out_of_line(int a, /* note */ int b) {
+    auto bare = [&] { int local_proto(int a, int b, int c, int d, int e, int f, int g); return a; };
+    auto alt = [](bool x, bool y, bool z) { return x and y or z; };
+    return bare() + (alt(true, false, true) ? 1 : 0);
+}
+"#;
+        let cpp_units: Vec<_> = parse_source(Language::Cpp, cpp_source)
+            .unwrap()
+            .functions
+            .into_iter()
+            .map(|u| (u.function, u.complexity, u.cognitive, u.params, u.bool_ops))
+            .collect();
+        assert_eq!(
+            cpp_units,
+            [
+                ("Box.Box".into(), 3, 2, 1, 0),
+                ("Box.operator bool".into(), 1, 0, 0, 0),
+                ("Box.operator int*".into(), 1, 0, 0, 0),
+                ("Box.inline_method".into(), 1, 0, 1, 0),
+                ("Box.~Box".into(), 1, 0, 0, 0),
+                ("Box::operator int".into(), 1, 0, 0, 0),
+                ("ns::Box::operator bool".into(), 1, 0, 0, 0),
+                ("Box::out_of_line".into(), 2, 1, 2, 0),
+                ("bare".into(), 1, 0, 0, 0),
+                ("alt".into(), 3, 2, 3, 2),
             ]
         );
     }
