@@ -4,6 +4,7 @@
 
 mod dart;
 mod go;
+mod java;
 mod javascript;
 mod kotlin;
 mod python;
@@ -208,7 +209,7 @@ impl LanguageDef {
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 11;
+pub(crate) const COUNT: usize = 12;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -222,6 +223,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &shell::DEF,
     &kotlin::DEF,
     &swift::DEF,
+    &java::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -263,7 +265,8 @@ mod tests {
                 | Language::Go
                 | Language::Shell
                 | Language::Kotlin
-                | Language::Swift => true,
+                | Language::Swift
+                | Language::Java => true,
             };
             assert!(matched);
             for ext in def.extensions {

@@ -185,6 +185,15 @@ fn a_sequence_sits_at_its_operator() {
             (4, 11, "sequence ||"),
         ]
     );
+    let java = "class T {\n    boolean f(boolean a, boolean b, boolean c) {\n        return (a &&\n            b) ||\n            c && false;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Java, java),
+        [
+            (3, 19, "sequence &&"),
+            (4, 16, "sequence ||"),
+            (5, 15, "sequence &&"),
+        ]
+    );
 }
 
 #[test]
@@ -228,5 +237,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Swift, swift),
         [(2, 5, "if"), (4, 7, "else if"), (6, 7, "else")]
+    );
+    let java = "class T {\n    int f(boolean a, boolean b) {\n        if (a) {\n            return 1;\n        } else if (b) {\n            return 2;\n        } else {\n            return 3;\n        }\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Java, java),
+        [(3, 9, "if"), (5, 11, "else if"), (7, 11, "else")]
     );
 }

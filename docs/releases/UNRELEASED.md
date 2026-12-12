@@ -22,6 +22,12 @@
   `for`/`while`/`repeat-while`, `switch` cases (excluding `default`),
   `do`/`catch`, ternaries, labeled `break`/`continue`, and `&&`/`||`/`??`
   sequences, with `languages.swift.limits` overrides (#55).
+- Added Java (`.java`) language support using `tree-sitter-java` 0.23.5,
+  covering concrete methods, constructors, record compact constructors,
+  `static` initializers, lambdas, `if`/`else if`/`else`, `for`/enhanced `for`,
+  `while`/`do-while`, `switch` statements and expressions (excluding `default`),
+  `try`/`try`-with-resources/`catch`, ternaries, labeled `break`/`continue`,
+  and `&&`/`||` sequences, with `languages.java.limits` overrides (#55).
 
 ## Validation
 

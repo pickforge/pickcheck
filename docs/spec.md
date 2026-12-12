@@ -337,6 +337,16 @@ Swift:
 | labeled jump | `control_transfer_statement` with `break` or `continue` and a `result` label (`return` and `throw` add 0) |
 | sequence | `conjunction_expression` (`&&`), `disjunction_expression` (`\|\|`), `nil_coalescing_expression` (`??`) |
 
+Java:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `enhanced_for_statement` (`for`), `while_statement`, `do_statement` (`do`), `switch_expression` (`switch`), `catch_clause`, `ternary_expression` |
+| header | `condition` of `if_statement`, `while_statement`, `do_statement`, `switch_expression`, `ternary_expression`; `init`, `condition`, and `update` of `for_statement`; `value` of `enhanced_for_statement` |
+| else if / else | `if_statement` in `alternative` of an `if_statement` / any other `alternative` |
+| labeled jump | `break_statement` and `continue_statement` with an `identifier` child |
+| sequence | `binary_expression` with `&&` or `\|\|` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -428,14 +438,15 @@ Functions are: function declarations, methods, constructors, getters/setters,
 arrow functions, closures/lambdas, Python `def`/`async def`, Rust `fn` and
 closures, Go `func` and function literals, Dart functions/methods/closures,
 Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas,
-Swift functions/methods/initializers/deinitializers/computed properties/accessors/observers/closures.
+Swift functions/methods/initializers/deinitializers/computed properties/accessors/observers/closures,
+Java methods/constructors/compact constructors/static initializers/lambdas.
 
 Names:
 
 - named function/method → `name`; methods → `Type.name` when the type is known.
   The type is the enclosing class, Dart mixin, extension, or extension type,
   Python class, Rust `impl` target, Go receiver, Kotlin class/object/companion object,
-  or Swift class/struct/enum/actor/extension/protocol
+  Swift class/struct/enum/actor/extension/protocol, or Java class/interface/enum/record/annotation type
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -460,6 +471,7 @@ are included in the parent's `lines`.
 | Shell | `.sh .bash` | tree-sitter-bash |
 | Kotlin | `.kt .kts` | tree-sitter-kotlin-sg |
 | Swift | `.swift` | tree-sitter-swift |
+| Java | `.java` | tree-sitter-java |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -597,6 +609,16 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   parameter values, optional chaining `?.`, and force unwraps `!` are not
   counted; comma-separated `if`/`guard` condition clauses share one `if`
   decision while any `&&`/`||`/`??` inside them still counts.
+- Java: measures concrete `method_declaration`, `constructor_declaration`,
+  `compact_constructor_declaration`, `static_initializer` (named `static`), and
+  `lambda_expression` units; abstract and interface methods without a body are
+  skipped, and bare instance initializer blocks are not separate units. Explicit
+  `receiver_parameter` (`Type this`) is excluded from `params`, while
+  `spread_parameter` (`Type... args`) counts as one parameter. `switch_expression`
+  covers both switch statements and switch expressions, breaks outer `bool_ops`
+  chains, and counts each `case` `switch_label` for `complexity` (`default` adds
+  0); `try_statement` and `try_with_resources_statement` open `depth` while
+  `finally_clause` and `assert_statement` add 0.
 
 ## CLI
 
@@ -753,10 +775,9 @@ DETAILS pickcheck check --changed --verbose <file>
   `--fail-on`, only violations whose status is in the fail set count (see
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
-  line, or that has a known source-code extension with no grammar (`.java
-  .c .cc .cpp .h .hpp .cs .rb .php .scala .lua .zig .m .mm .ex .exs .hs
-  .clj .pl .r`), or that cannot be decoded as UTF-8, or that has a
-  unit the scan left out. Non-source files found while walking a directory
+  line, or that has a known source-code extension with no grammar (`.c .cc .cpp
+  .h .hpp .cs .rb .php .scala .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or
+  that cannot be decoded as UTF-8, or that has a unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
   be read never aborts the scan.
 - A unit is left out when its syntax subtree is more than 3,000 levels high
@@ -1652,7 +1673,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A
