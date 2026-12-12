@@ -752,9 +752,6 @@ fn measure_units(
             measured.changes[index] = UnitChange::Untouched { base_line };
             continue;
         }
-        if measure_untouched && spans.is_some_and(|ranges| added(function, ranges)) {
-            measured.changes[index] = UnitChange::Added;
-        }
         result.checked += 1;
         result
             .functions
@@ -848,14 +845,194 @@ fn pair_with_base(current: &Current<'_>, base: &BaseUnits) -> Vec<Pairing> {
         source: &base.source,
         parsed: &base.parsed,
     };
-    let removed = (base.parsed.functions.iter())
-        .map(|unit| (current.hunks.iter()).any(|range| range.removes(unit.line, unit.end_line)))
+    if !hunks_match_sources(current.source, &base.source, current.hunks) {
+        let removed = vec![false; base.parsed.functions.len()];
+        let hunks = baseline::Hunks {
+            changes: &current.measured.changes,
+            removed: &removed,
+        };
+        return baseline::pair_units_by_text(current_text, base_text, hunks);
+    }
+    let current_bounds = unit_boundaries(current.source, current.parsed);
+    let base_bounds = unit_boundaries(&base.source, &base.parsed);
+    let base_starts = base_bounds
+        .iter()
+        .map(|&(start, _)| start)
+        .collect::<BTreeSet<_>>();
+    let changes = current
+        .parsed
+        .functions
+        .iter()
+        .zip(&current.measured.changes)
+        .map(|(unit, &change)| match change {
+            UnitChange::Touched if unit_added(unit, current.hunks, &base_bounds) => {
+                UnitChange::Added
+            }
+            UnitChange::Untouched { base_line } => {
+                classify_untouched(unit, base_line, &base_starts, &base_bounds, current.hunks)
+            }
+            other => other,
+        })
+        .collect::<Vec<_>>();
+    let removed = base
+        .parsed
+        .functions
+        .iter()
+        .map(|unit| unit_removed(unit, current.hunks, &current_bounds))
         .collect::<Vec<_>>();
     let hunks = baseline::Hunks {
-        changes: &current.measured.changes,
+        changes: &changes,
         removed: &removed,
     };
     baseline::pair_units_by_text(current_text, base_text, hunks)
+}
+
+fn classify_untouched(
+    unit: &FunctionMetrics,
+    base_line: usize,
+    base_starts: &BTreeSet<usize>,
+    base_bounds: &[(usize, usize)],
+    hunks: &[LineRange],
+) -> UnitChange {
+    if base_starts.contains(&base_line) {
+        return UnitChange::Untouched { base_line };
+    }
+    let base_end = LineRange::base_line(hunks, unit.end_line);
+    let trimmed_prefix = base_bounds.iter().any(|&(start, end)| {
+        start < base_line && end == base_end && hunk_removes_range(hunks, start, base_line - 1)
+    });
+    if trimmed_prefix {
+        UnitChange::Touched
+    } else {
+        UnitChange::NewCode
+    }
+}
+
+fn hunk_removes_range(hunks: &[LineRange], from: usize, to: usize) -> bool {
+    hunks.iter().any(|&range| {
+        range.removed > 0 && range.base_start <= to && from < range.base_start + range.removed
+    })
+}
+
+/// Whether `hunks` aligns the untouched lines of `current` and `base`.
+///
+/// Git attributes such as `working-tree-encoding` or text filters can make Git
+/// diff transformed bytes whose line coordinates disagree with the parsed
+/// UTF-8 sources.
+fn hunks_match_sources(current: &str, base: &str, hunks: &[LineRange]) -> bool {
+    if hunks.is_empty() {
+        return false;
+    }
+    let current_lines: Vec<&str> = current.lines().collect();
+    let base_lines: Vec<&str> = base.lines().collect();
+    let (mut cur, mut old) = (0usize, 0usize);
+    for &range in hunks {
+        let Some((cur_start, added, old_start, removed)) = hunk_spans(range) else {
+            return false;
+        };
+        if cur_start < cur || old_start < old || cur_start - cur != old_start - old {
+            return false;
+        }
+        if cur_start + added > current_lines.len() || old_start + removed > base_lines.len() {
+            return false;
+        }
+        if current_lines[cur..cur_start] != base_lines[old..old_start] {
+            return false;
+        }
+        cur = cur_start + added;
+        old = old_start + removed;
+    }
+    current_lines[cur..] == base_lines[old..]
+}
+
+fn hunk_spans(range: LineRange) -> Option<(usize, usize, usize, usize)> {
+    let added = if range.start <= range.end {
+        range.end + 1 - range.start
+    } else {
+        0
+    };
+    let cur_start = if added > 0 {
+        range.start.checked_sub(1)?
+    } else {
+        range.end
+    };
+    let old_start = if range.removed > 0 {
+        range.base_start.checked_sub(1)?
+    } else {
+        range.base_start
+    };
+    Some((cur_start, added, old_start, range.removed))
+}
+
+fn unit_boundaries(source: &str, parsed: &ParsedSource) -> Vec<(usize, usize)> {
+    let measured = parsed
+        .functions
+        .iter()
+        .map(|unit| (unit.line, unit.end_line));
+    let left_out = parsed.left_out.iter().map(|unit| {
+        let start = byte_line(source, unit.span.0);
+        let end = byte_line(source, unit.span.1.saturating_sub(1).max(unit.span.0));
+        (start, end)
+    });
+    measured.chain(left_out).collect()
+}
+
+fn byte_line(source: &str, offset: usize) -> usize {
+    let end = offset.min(source.len());
+    source.as_bytes()[..end]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
+/// Whether one hunk adds every line of `unit` while no base unit starts or
+/// ends in the lines that the hunk removes.
+fn unit_added(
+    unit: &FunctionMetrics,
+    ranges: &[LineRange],
+    base_bounds: &[(usize, usize)],
+) -> bool {
+    ranges.iter().any(|&range| {
+        range.start <= unit.line
+            && unit.end_line <= range.end
+            && !hunk_removes_unit_boundary(range, base_bounds)
+    })
+}
+
+/// Whether one hunk removes every line of `unit` while no current unit starts
+/// or ends in the lines that the hunk adds.
+fn unit_removed(
+    unit: &FunctionMetrics,
+    ranges: &[LineRange],
+    current_bounds: &[(usize, usize)],
+) -> bool {
+    ranges.iter().any(|&range| {
+        range.removed > 0
+            && range.base_start <= unit.line
+            && unit.end_line < range.base_start + range.removed
+            && !hunk_adds_unit_boundary(range, current_bounds)
+    })
+}
+
+fn hunk_removes_unit_boundary(range: LineRange, bounds: &[(usize, usize)]) -> bool {
+    if range.removed == 0 {
+        return false;
+    }
+    let lines = range.base_start..range.base_start + range.removed;
+    bounds
+        .iter()
+        .any(|&(start, end)| lines.contains(&start) || lines.contains(&end))
+}
+
+fn hunk_adds_unit_boundary(range: LineRange, bounds: &[(usize, usize)]) -> bool {
+    if range.start > range.end {
+        return false;
+    }
+    let lines = range.start..=range.end;
+    bounds
+        .iter()
+        .any(|&(start, end)| lines.contains(&start) || lines.contains(&end))
 }
 
 /// The base path of `matched` when it can have a base commit entry (`None` for
@@ -976,13 +1153,6 @@ fn touches(function: &FunctionMetrics, ranges: &[LineRange]) -> bool {
     ranges
         .iter()
         .any(|range| range.intersects(function.line, function.end_line))
-}
-
-/// Whether one hunk that removes no line adds every line of the unit.
-fn added(function: &FunctionMetrics, ranges: &[LineRange]) -> bool {
-    ranges.iter().any(|range| {
-        range.removed == 0 && range.start <= function.line && function.end_line <= range.end
-    })
 }
 
 fn add_violations(file: &FileContext<'_>, function: &FunctionMetrics, result: &mut ScanResult) {
@@ -1196,5 +1366,53 @@ mod tests {
             };
             assert!(serde_json::to_string(&non_utf8).is_err());
         }
+    }
+
+    #[test]
+    fn hunks_match_sources_rejects_misaligned_or_out_of_bounds_hunks() {
+        let base = "a\nb\nc\n";
+        let current = "a\nB\nc\n";
+        let ok = [LineRange {
+            start: 2,
+            end: 2,
+            base_start: 2,
+            removed: 1,
+        }];
+        assert!(hunks_match_sources(current, base, &ok));
+        assert!(!hunks_match_sources(current, base, &[]));
+        // Zero start line with added lines is invalid.
+        assert!(!hunks_match_sources(
+            current,
+            base,
+            &[LineRange {
+                start: 0,
+                end: 0,
+                base_start: 1,
+                removed: 1,
+            }]
+        ));
+        // Misaligned gap or out-of-bounds hunk is rejected.
+        assert!(!hunks_match_sources(
+            current,
+            base,
+            &[LineRange {
+                start: 2,
+                end: 2,
+                base_start: 1,
+                removed: 1,
+            }]
+        ));
+        assert!(!hunks_match_sources(
+            current,
+            base,
+            &[LineRange {
+                start: 1,
+                end: 10,
+                base_start: 1,
+                removed: 1,
+            }]
+        ));
+        // Untouched prefix mismatch is rejected.
+        assert!(!hunks_match_sources("X\nB\nc\n", base, &ok));
     }
 }
