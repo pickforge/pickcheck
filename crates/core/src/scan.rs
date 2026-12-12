@@ -384,23 +384,13 @@ fn git_root_for(dir: &Path) -> Option<PathBuf> {
 }
 
 fn ancestor_gitignores(repo_root: &Path, root: &Path) -> Vec<Gitignore> {
-    let mut ancestors = Vec::new();
-    let mut cursor = root.parent();
-    while let Some(dir) = cursor {
-        if !dir.starts_with(repo_root) {
-            break;
-        }
-        ancestors.push(dir);
-        if dir == repo_root {
-            break;
-        }
-        cursor = dir.parent();
-    }
-    ancestors
-        .into_iter()
-        .rev()
-        .filter_map(load_gitignore)
-        .collect()
+    let mut ancestors = root
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(repo_root))
+        .collect::<Vec<_>>();
+    ancestors.reverse();
+    ancestors.into_iter().filter_map(load_gitignore).collect()
 }
 
 fn load_gitignore(dir: &Path) -> Option<Gitignore> {

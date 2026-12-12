@@ -1897,6 +1897,28 @@ fn directory_scan_ignores_global_exclude_and_parent_ignore_files() {
     );
     let tests_json: serde_json::Value = serde_json::from_str(&tests_text).unwrap();
     assert_eq!(tests_json["source_files"], 2, "{tests_json}");
+
+    // A nested repository inside `repo` starts its own `.gitignore` scope, so
+    // the outer repo's `*.tmp.js` rule does not hide files inside it.
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    fs::write(nested.join("inside.tmp.js"), complex_function()).unwrap();
+    let nested_output = binary()
+        .current_dir(&repo)
+        .args(["check", "--format", "json", "."])
+        .output()
+        .unwrap();
+    assert_eq!(nested_output.status.code(), Some(1));
+    let nested_json: serde_json::Value =
+        serde_json::from_slice(&nested_output.stdout).unwrap();
+    let nested_violations = nested_json["violations"].as_array().unwrap();
+    assert!(
+        nested_violations
+            .iter()
+            .any(|item| item["file"].as_str().unwrap().ends_with("inside.tmp.js")),
+        "nested_violations={nested_violations:?}"
+    );
 }
 
 #[cfg(unix)]
