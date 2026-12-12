@@ -889,7 +889,7 @@ starts at its operator token, and an `else` or `else if` at its `else` keyword.
 
 ```json
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "file": "src/auth.ts",
   "units": [
     {"function": "authenticate", "line": 42, "cognitive": 12, "limit": 15,
@@ -1010,7 +1010,7 @@ Output `json`; `scope` is relative to the cwd (`.` for the cwd itself) and uses
 
 ```json
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "scope": ".",
   "source_lines": 10,
   "test_lines": 9,
