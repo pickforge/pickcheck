@@ -115,6 +115,57 @@ impl ChangedFiles {
             .or_insert_with(|| base_blob(&self.repo_root, commit, path))
             .clone()
     }
+
+    /// Reads every path in `paths` at `commit` in a batch, reusing and updating
+    /// `base_reads` when enabled.
+    pub(crate) fn read_base_blobs(
+        &self,
+        commit: &str,
+        paths: &[PathBuf],
+    ) -> BTreeMap<PathBuf, BaseBlob> {
+        let unique = paths
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let Some(BaseReads(cache)) = &self.base_reads else {
+            let list = unique.into_iter().collect::<Vec<_>>();
+            let fetched = base_blobs(&self.repo_root, commit, &list);
+            return list.into_iter().zip(fetched).collect();
+        };
+        let (mut results, missing) = split_cached_blobs(cache, unique);
+        if missing.is_empty() {
+            return results;
+        }
+        let fetched = base_blobs(&self.repo_root, commit, &missing);
+        let mut reads = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (path, blob) in missing.into_iter().zip(fetched) {
+            reads.insert(path.clone(), blob.clone());
+            results.insert(path, blob);
+        }
+        results
+    }
+}
+
+fn split_cached_blobs(
+    cache: &Mutex<BTreeMap<PathBuf, BaseBlob>>,
+    paths: std::collections::BTreeSet<PathBuf>,
+) -> (BTreeMap<PathBuf, BaseBlob>, Vec<PathBuf>) {
+    let reads = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut results = BTreeMap::new();
+    let mut missing = Vec::new();
+    for path in paths {
+        match reads.get(&path) {
+            Some(blob) => {
+                results.insert(path, blob.clone());
+            }
+            None => missing.push(path),
+        }
+    }
+    (results, missing)
 }
 
 /// The paths that `git diff --name-status` lists.
@@ -330,28 +381,160 @@ pub fn diff_status(repo_root: &Path, from: &str, paths: &[Pathspec<'_>]) -> Resu
     Ok(parse_name_status(&output))
 }
 
+/// Limits one `git ls-tree` command well below Windows' 32 KiB `CreateProcess`
+/// command-line cap.
+const MAX_LS_TREE_PATHS: usize = 100;
+const MAX_LS_TREE_BYTES: usize = 16 * 1024;
+
 /// Reads `path`, relative to the repository root, at `commit` without
 /// textconv or filters. Only an entry that `ls-tree` does not list is
 /// missing; every Git failure makes the base unreadable.
 pub fn base_blob(repo_root: &Path, commit: &str, path: &Path) -> BaseBlob {
-    let path = slash_path(path);
+    base_blobs(repo_root, commit, &[path.to_path_buf()])
+        .into_iter()
+        .next()
+        .unwrap_or(BaseBlob::Unreadable)
+}
+
+enum ResolvedEntry {
+    Missing,
+    Unreadable,
+    Blob(String),
+}
+
+/// Reads every path in `paths`, relative to the repository root, at `commit`
+/// using chunked `git ls-tree -z` lookups with `:(top,literal)` pathspecs
+/// (safe for colons on Windows) and one `git cat-file --batch` for all blobs.
+pub(crate) fn base_blobs(repo_root: &Path, commit: &str, paths: &[PathBuf]) -> Vec<BaseBlob> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let normalized = paths.iter().map(|path| slash_path(path)).collect::<Vec<_>>();
+    let mut entries = Vec::with_capacity(normalized.len());
+    let mut unique_oids = std::collections::BTreeSet::new();
+    for chunk in ls_tree_chunks(&normalized) {
+        resolve_ls_tree_chunk(repo_root, commit, chunk, &mut entries, &mut unique_oids);
+    }
+    let blobs = if unique_oids.is_empty() {
+        BTreeMap::new()
+    } else {
+        read_blobs_batch(repo_root, &unique_oids)
+    };
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            ResolvedEntry::Missing => BaseBlob::Missing,
+            ResolvedEntry::Unreadable => BaseBlob::Unreadable,
+            ResolvedEntry::Blob(oid) => blobs
+                .get(&oid)
+                .cloned()
+                .map_or(BaseBlob::Unreadable, BaseBlob::Content),
+        })
+        .collect()
+}
+
+fn ls_tree_chunks(paths: &[String]) -> Vec<&[String]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < paths.len() {
+        let mut end = start;
+        let mut bytes = 0usize;
+        while end < paths.len() && end - start < MAX_LS_TREE_PATHS {
+            let cost = ":(top,literal)".len() + paths[end].len() + 3;
+            if end > start && bytes + cost > MAX_LS_TREE_BYTES {
+                break;
+            }
+            bytes += cost;
+            end += 1;
+        }
+        chunks.push(&paths[start..end]);
+        start = end;
+    }
+    chunks
+}
+
+fn resolve_ls_tree_chunk(
+    repo_root: &Path,
+    commit: &str,
+    chunk: &[String],
+    entries: &mut Vec<ResolvedEntry>,
+    unique_oids: &mut std::collections::BTreeSet<String>,
+) {
+    let specs = chunk.iter().map(|path| format!(":(top,literal){path}"));
     let listing = match git_command(repo_root)
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-tree", "-z", commit, "--", path.as_str()])
+        .args(["ls-tree", "-z", "-t", commit, "--"])
+        .args(specs)
         .output()
     {
         Ok(output) if output.status.success() => output.stdout,
-        _ => return BaseBlob::Unreadable,
+        _ => {
+            entries.extend((0..chunk.len()).map(|_| ResolvedEntry::Unreadable));
+            return;
+        }
     };
     let listing = String::from_utf8_lossy(&listing);
-    let Some(object) =
-        tree_entries(&listing).find_map(|(object, name)| (name == path).then_some(object))
-    else {
-        return BaseBlob::Missing;
+    let found = tree_entries(&listing)
+        .map(|(object, name)| (name, object))
+        .collect::<BTreeMap<_, _>>();
+    for path in chunk {
+        match found.get(path.as_str()) {
+            None => entries.push(ResolvedEntry::Missing),
+            Some(None) => entries.push(ResolvedEntry::Unreadable),
+            Some(Some(object)) => {
+                let oid = (*object).to_owned();
+                unique_oids.insert(oid.clone());
+                entries.push(ResolvedEntry::Blob(oid));
+            }
+        }
+    }
+}
+
+fn read_blobs_batch(
+    repo_root: &Path,
+    oids: &std::collections::BTreeSet<String>,
+) -> BTreeMap<String, Vec<u8>> {
+    let mut input = String::new();
+    for oid in oids {
+        input.push_str(oid);
+        input.push('\n');
+    }
+    let Ok(output) = cat_file_batch(repo_root, &["cat-file", "--batch"], input) else {
+        return BTreeMap::new();
     };
-    object
-        .and_then(|object| read_blob(repo_root, object))
-        .map_or(BaseBlob::Unreadable, BaseBlob::Content)
+    let mut rest = output.as_slice();
+    let mut blobs = BTreeMap::new();
+    for oid in oids {
+        let Ok(Some(bytes)) = next_blob_content(&mut rest) else {
+            return BTreeMap::new();
+        };
+        blobs.insert(oid.clone(), bytes);
+    }
+    blobs
+}
+
+fn next_blob_content(rest: &mut &[u8]) -> Result<Option<Vec<u8>>> {
+    let end = rest
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .context("truncated git cat-file output")?;
+    let header = String::from_utf8_lossy(&rest[..end]).into_owned();
+    *rest = &rest[end + 1..];
+    if header.ends_with(" missing") {
+        return Ok(None);
+    }
+    let fields = header.split(' ').collect::<Vec<_>>();
+    let [_, kind, size] = fields[..] else {
+        bail!("unexpected git cat-file output {header}");
+    };
+    let size = size
+        .parse::<usize>()
+        .with_context(|| format!("unexpected git cat-file output {header}"))?;
+    let body = rest
+        .get(..size)
+        .filter(|_| rest.get(size) == Some(&b'\n'))
+        .context("truncated git cat-file output")?;
+    *rest = &rest[size + 1..];
+    Ok((kind == "blob").then(|| body.to_vec()))
 }
 
 /// Whether the repository has a `HEAD` commit.
@@ -472,8 +655,12 @@ pub(crate) fn files_at(repo_root: &Path, commit: &str, paths: &[PathBuf]) -> Res
 
 /// The output of `cat-file --batch --follow-symlinks` for `input`.
 fn batch(repo_root: &Path, input: String) -> Result<Vec<u8>> {
+    cat_file_batch(repo_root, &["cat-file", "--batch", "--follow-symlinks"], input)
+}
+
+fn cat_file_batch(repo_root: &Path, args: &[&str], input: String) -> Result<Vec<u8>> {
     let mut child = git_command(repo_root)
-        .args(["cat-file", "--batch", "--follow-symlinks"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -619,17 +806,6 @@ fn tree_entries(listing: &str) -> impl Iterator<Item = (Option<&str>, &str)> {
         };
         Some((object, path))
     })
-}
-
-/// The content of blob `object`, or `None` when Git cannot read it.
-fn read_blob(repo_root: &Path, object: &str) -> Option<Vec<u8>> {
-    match git_command(repo_root)
-        .args(["cat-file", "blob", object])
-        .output()
-    {
-        Ok(output) if output.status.success() => Some(output.stdout),
-        _ => None,
-    }
 }
 
 fn git_diff(
@@ -1204,6 +1380,68 @@ mod tests {
         }
         let diff = "+++ \"b/a\\tb.js\"\n@@ -0,0 +1 @@\n+x\n";
         assert!(parse_diff_hunks(diff).contains_key(&git_path("a\tb.js")));
+    }
+
+    #[test]
+    fn base_blobs_read_colon_paths_and_batch_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str], stdin: Option<&[u8]>| -> String {
+            let mut command = Command::new("git");
+            command.current_dir(root).args(args).stdout(Stdio::piped());
+            if stdin.is_some() {
+                command.stdin(Stdio::piped());
+            }
+            let mut child = command.spawn().unwrap();
+            if let Some(bytes) = stdin {
+                child.stdin.take().unwrap().write_all(bytes).unwrap();
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"], None);
+        git(&["config", "user.email", "test@example.com"], None);
+        git(&["config", "user.name", "Test"], None);
+        let root_blob = git(&["hash-object", "-w", "--stdin"], Some(b"root-colon\n"));
+        let nested_blob = git(&["hash-object", "-w", "--stdin"], Some(b"nested-colon\n"));
+        // Build the tree with `mktree` rather than `update-index --cacheinfo`,
+        // because Git for Windows rejects drive-prefixed paths in the index.
+        let sub_entry = format!("100644 blob {nested_blob}\tc:d.js\n");
+        let sub_tree = git(&["mktree"], Some(sub_entry.as_bytes()));
+        let root_entries =
+            format!("100644 blob {root_blob}\ta:b.js\n040000 tree {sub_tree}\tsub\n");
+        let tree = git(&["mktree"], Some(root_entries.as_bytes()));
+        let commit = git(&["commit-tree", &tree, "-m", "colon paths"], None);
+
+        let nested = git_path("sub/c:d.js");
+        let paths = [
+            PathBuf::from("a:b.js"),
+            nested.clone(),
+            PathBuf::from("sub"),
+            PathBuf::from("missing.js"),
+        ];
+        assert_eq!(
+            base_blobs(root, &commit, &paths),
+            [
+                BaseBlob::Content(b"root-colon\n".to_vec()),
+                BaseBlob::Content(b"nested-colon\n".to_vec()),
+                BaseBlob::Unreadable,
+                BaseBlob::Missing,
+            ]
+        );
+        assert_eq!(
+            base_blob(root, &commit, Path::new("a:b.js")),
+            BaseBlob::Content(b"root-colon\n".to_vec())
+        );
+        assert_eq!(
+            base_blob(root, &commit, &nested),
+            BaseBlob::Content(b"nested-colon\n".to_vec())
+        );
     }
 
     #[test]

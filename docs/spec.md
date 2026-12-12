@@ -672,8 +672,9 @@ Base content:
   path of a file is its old path when the diff renames it (the `--name-status`
   rename map), otherwise the same path. Untracked files and files the base does
   not contain have no base, without a note.
-- The base content is read with `git cat-file blob <commit>:<base path>`, with
-  the same Git hardening as the diff, so no textconv or filter runs.
+- The base content is read with `git ls-tree` (using `:(top,literal)` pathspecs
+  so paths with colons work on Windows) and `git cat-file --batch`, with the
+  same Git hardening as the diff, so no textconv or filter runs.
 - The base content is measured with the grammar of the base path, the same way
   as a current file, including recovered syntax errors. Limits and exemptions
   are never applied at the base; status compares measured values, so a limit
@@ -1172,9 +1173,10 @@ an absolute Git directory. Recording runs one `diff --name-status` against `HEAD
 progress. When the base
 is `HEAD`, the names diff against `HEAD` serves as the names diff from the
 base. Otherwise one `merge-base` and one names diff from the base follow. The
-hunks come from one `diff --unified=0 --text` from the base. Each file with a
-violation, in a unit that a hunk touches or not, then reads its base
-content with one `ls-tree` and one `cat-file`. An edited file that exists
+hunks come from one `diff --unified=0 --text` from the base. Violating files,
+whether in a unit that a hunk touches or not, read their base content in a
+batch with one `ls-tree` (chunked past 100 paths or 16 KiB) and one
+`cat-file --batch`. An edited file that exists
 and is in no diff adds one `ls-files --stage`. When at least one file is checked, one `cat-file --batch
 --follow-symlinks` reads the base config of every directory from each checked
 file and from `cwd` up to the root, which serves both the comparison and the
@@ -1182,9 +1184,9 @@ base config. Its request is line-based, so the config paths that hold a
 newline are first resolved by one `ls-tree -t` that takes them and their
 directories as arguments; the batch then reads such a config by its object
 name. A link on such a path cannot be read (see Config). The second scan of a config change reads each base content
-that the first scan read from memory. A post-edit or `Stop` event with one
-violating file therefore runs at most 9 commands, 10 when the edited file is
-in no diff, and 2 more for each other violating file. A config change adds 2 only for each file that violates in
+that the first scan read from memory. A post-edit or `Stop` event with
+violating files therefore runs at most 9 commands, 10 when the edited file is
+in no diff (plus extra `ls-tree` chunks only past 100 violating files). A config change adds at most 2 when files violate in
 the second scan alone, a config path with a newline adds 1, and an operation
 in progress adds 1.
 

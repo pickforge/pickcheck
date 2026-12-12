@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -91,7 +91,6 @@ pub(crate) struct ScanFile {
 /// One scanned source file and what decides its violations.
 struct FileContext<'a> {
     display: &'a Path,
-    matched: &'a Path,
     language: Language,
     config: &'a Config,
     test_file: bool,
@@ -148,9 +147,14 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
     for file in files {
         prepare_file(&file, &match_base, options, &mut configs, &mut result, &mut work)?;
     }
-    for part in run_parallel(&work, Some(MEASUREMENT_STACK), |item| {
-        measure_file(item, options)
-    })? {
+    let parts = if let Some(changed) = options.changed.filter(|changed| changed.base.is_some()) {
+        scan_compared(&work, changed)?
+    } else {
+        run_parallel(&work, Some(MEASUREMENT_STACK), |item| {
+            measure_file(item, options.changed)
+        })?
+    };
+    for part in parts {
         result.checked += part.checked;
         result.violations.extend(part.violations);
         result.unverified.extend(part.unverified);
@@ -354,7 +358,29 @@ fn prepare_file(
     Ok(())
 }
 
-fn measure_file(file: &PreparedFile, options: &ScanOptions<'_>) -> Result<ScanResult> {
+struct PendingBase {
+    source: String,
+    parsed: ParsedSource,
+    measured: Measured,
+    test_file: bool,
+    measure_untouched: bool,
+    first: usize,
+}
+
+struct DraftFile {
+    result: ScanResult,
+    pending: Option<PendingBase>,
+}
+
+fn measure_file(file: &PreparedFile, changed: Option<&ChangedFiles>) -> Result<ScanResult> {
+    Ok(measure_draft(file, changed, false)?.result)
+}
+
+fn measure_draft(
+    file: &PreparedFile,
+    changed: Option<&ChangedFiles>,
+    compared: bool,
+) -> Result<DraftFile> {
     let mut result = ScanResult::default();
     let source = match fs::read_to_string(&file.path) {
         Ok(source) => source,
@@ -363,7 +389,10 @@ fn measure_file(file: &PreparedFile, options: &ScanOptions<'_>) -> Result<ScanRe
                 file: file.display.clone(),
                 reason: read_reason(&error),
             });
-            return Ok(result);
+            return Ok(DraftFile {
+                result,
+                pending: None,
+            });
         }
     };
     let parsed = parse_source(file.language, &source)?;
@@ -373,34 +402,108 @@ fn measure_file(file: &PreparedFile, options: &ScanOptions<'_>) -> Result<ScanRe
             reason,
         });
     }
+    let test_file = file.resolved.tests.is_match(&file.matched_path);
     let context = FileContext {
         display: &file.display,
-        matched: &file.matched_path,
         language: file.language,
         config: &file.resolved.config,
-        test_file: file.resolved.tests.is_match(&file.matched_path),
+        test_file,
     };
-    let spans = changed_spans(&file.matched_path, options.changed);
-    let compared = options.changed.filter(|changed| changed.base.is_some());
+    let spans = changed_spans(&file.matched_path, changed);
     let measure_untouched =
-        spans.is_some() && compared.is_some_and(|changed| changed.measure_untouched);
+        compared && spans.is_some() && changed.is_some_and(|item| item.measure_untouched);
     let first = result.violations.len();
     let measured = measure_units(&context, &parsed, spans, measure_untouched, &mut result);
-    if let Some(changed) = compared
-        && !measured.units_of.is_empty()
-    {
+    let pending = (compared && !measured.units_of.is_empty()).then_some(PendingBase {
+        source,
+        parsed,
+        measured,
+        test_file,
+        measure_untouched,
+        first,
+    });
+    Ok(DraftFile { result, pending })
+}
+
+/// Scans `work` under `--base` / hook sessions in three phases: parallel
+/// measurement of working-tree files, one batched Git lookup for all violating
+/// base blobs, and parallel base parsing + pairing.
+fn scan_compared(work: &[PreparedFile], changed: &ChangedFiles) -> Result<Vec<ScanResult>> {
+    let mut drafts = run_parallel(work, Some(MEASUREMENT_STACK), |item| {
+        measure_draft(item, Some(changed), true)
+    })?;
+    let mut base_paths = Vec::new();
+    let mut violating = Vec::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if draft.pending.is_none() {
+            continue;
+        }
+        violating.push(index);
+        if let Some(path) = base_path_for(changed, &work[index].matched_path) {
+            base_paths.push(path.to_path_buf());
+        }
+    }
+    let blobs = match changed.base.as_deref() {
+        Some(commit) if !base_paths.is_empty() => changed.read_base_blobs(commit, &base_paths),
+        _ => BTreeMap::new(),
+    };
+    let comparisons = run_parallel(&violating, Some(MEASUREMENT_STACK), |&index| {
+        let file = &work[index];
+        let pending = drafts[index]
+            .pending
+            .as_ref()
+            .expect("violating index has pending comparison");
+        let (base, note) = parse_base_units(changed, file, &blobs);
+        let spans = changed_spans(&file.matched_path, Some(changed));
         let current = Current {
-            source: &source,
-            parsed: &parsed,
-            measured: &measured,
-            hunks: spans.filter(|_| measure_untouched).unwrap_or_default(),
+            source: &pending.source,
+            parsed: &pending.parsed,
+            measured: &pending.measured,
+            hunks: spans
+                .filter(|_| pending.measure_untouched)
+                .unwrap_or_default(),
         };
-        compare_with_base(changed, &context, &current, &mut result)?;
+        let pairing = base.as_ref().map_or_else(
+            || vec![Pairing::New; pending.parsed.functions.len()],
+            |base| pair_with_base(&current, base),
+        );
+        Ok((index, base, pairing, note))
+    })?;
+    for (index, base, pairing, note) in comparisons {
+        let file = &work[index];
+        let draft = &mut drafts[index];
+        let pending = draft
+            .pending
+            .take()
+            .expect("violating index has pending comparison");
+        if let Some(note) = note {
+            draft.result.notes.push(note);
+        }
+        let context = FileContext {
+            display: &file.display,
+            language: file.language,
+            config: &file.resolved.config,
+            test_file: pending.test_file,
+        };
+        apply_baselines(
+            &context,
+            &pending.parsed.functions,
+            &pending.measured.units_of,
+            base.as_ref(),
+            &pairing,
+            &mut draft.result,
+        );
+        if pending.measure_untouched {
+            keep_untouched_changes(
+                &mut draft.result,
+                pending.first,
+                &pending.measured,
+                &context,
+                &pending.parsed,
+            );
+        }
     }
-    if measure_untouched {
-        keep_untouched_changes(&mut result, first, &measured, &context, &parsed);
-    }
-    Ok(result)
+    Ok(drafts.into_iter().map(|draft| draft.result).collect())
 }
 
 /// Runs `work` over `items` across up to `available_parallelism()` threads and
@@ -577,28 +680,20 @@ struct BaseUnits {
     parsed: ParsedSource,
 }
 
-/// Adds baseline fields to this file's violations, the last
-/// `measured.units_of.len()` in `result`, where `units_of[i]` indexes the
-/// violating unit in `parsed.functions`.
-fn compare_with_base(
-    changed: &ChangedFiles,
+/// Adds baseline fields to this file's violations, the last `units_of.len()`
+/// in `result`, where `units_of[i]` indexes the violating unit in `functions`.
+fn apply_baselines(
     file: &FileContext<'_>,
-    current: &Current<'_>,
+    functions: &[FunctionMetrics],
+    units_of: &[usize],
+    base: Option<&BaseUnits>,
+    pairing: &[Pairing],
     result: &mut ScanResult,
-) -> Result<()> {
-    let functions = &current.parsed.functions;
-    let units_of = &current.measured.units_of;
-    let base = base_units(changed, file, result)?;
-    let pairing = base.as_ref().map_or_else(
-        || vec![Pairing::New; functions.len()],
-        |base| pair_with_base(current, base),
-    );
+) {
     let first = result.violations.len() - units_of.len();
     for (violation, &index) in result.violations[first..].iter_mut().zip(units_of) {
         let base_unit = match pairing[index] {
-            Pairing::Paired(base_index) => base
-                .as_ref()
-                .map(|units| &units.parsed.functions[base_index]),
+            Pairing::Paired(base_index) => base.map(|units| &units.parsed.functions[base_index]),
             Pairing::New | Pairing::Unmatched => None,
         };
         violation.baseline = Some(Baseline {
@@ -612,7 +707,6 @@ fn compare_with_base(
             limits: effective_limits(file, &functions[index]),
         });
     }
-    Ok(())
 }
 
 /// Pairs the units of the file with its units at the merge base.
@@ -635,40 +729,48 @@ fn pair_with_base(current: &Current<'_>, base: &BaseUnits) -> Vec<Pairing> {
     baseline::pair_units_by_text(current_text, base_text, hunks)
 }
 
-/// The file's text and units at the merge base, or `None` when it has no
-/// base.
-fn base_units(
-    changed: &ChangedFiles,
-    file: &FileContext<'_>,
-    result: &mut ScanResult,
-) -> Result<Option<BaseUnits>> {
-    let Some(commit) = changed.base.as_deref() else {
-        return Ok(None);
-    };
-    if changed.untracked.iter().any(|path| path == file.matched) {
-        return Ok(None);
+/// The base path of `matched` when it can have a base commit entry (`None` for
+/// untracked files or when there is no base commit).
+fn base_path_for<'a>(changed: &'a ChangedFiles, matched: &'a Path) -> Option<&'a Path> {
+    changed.base.as_deref()?;
+    if changed.untracked.iter().any(|path| path == matched) {
+        return None;
     }
-    let path = changed
-        .renames
-        .get(file.matched)
-        .map_or(file.matched, PathBuf::as_path);
-    let content = match changed.base_blob(commit, path) {
-        BaseBlob::Missing => return Ok(None),
-        BaseBlob::Unreadable => None,
-        BaseBlob::Content(bytes) => String::from_utf8(bytes).ok(),
+    Some(
+        changed
+            .renames
+            .get(matched)
+            .map_or(matched, PathBuf::as_path),
+    )
+}
+
+/// The file's text and units at the merge base from `blobs`, plus an optional
+/// note when the base entry exists but cannot be read or parsed.
+fn parse_base_units(
+    changed: &ChangedFiles,
+    file: &PreparedFile,
+    blobs: &BTreeMap<PathBuf, BaseBlob>,
+) -> (Option<BaseUnits>, Option<String>) {
+    let Some(path) = base_path_for(changed, &file.matched_path) else {
+        return (None, None);
+    };
+    let content = match blobs.get(path) {
+        Some(BaseBlob::Missing) => return (None, None),
+        Some(BaseBlob::Content(bytes)) => String::from_utf8(bytes.clone()).ok(),
+        Some(BaseBlob::Unreadable) | None => None,
     };
     let units = content.and_then(|source| {
         let language = Language::from_path(path)?;
         let parsed = parse_source(language, &source).ok()?;
         Some(BaseUnits { source, parsed })
     });
-    if units.is_none() {
-        result.notes.push(format!(
+    let note = units.is_none().then(|| {
+        format!(
             "{} has no readable base; its functions count as new",
             file.display.display()
-        ));
-    }
-    Ok(units)
+        )
+    });
+    (units, note)
 }
 
 fn effective_limits(file: &FileContext<'_>, function: &FunctionMetrics) -> Limits {
@@ -725,7 +827,6 @@ impl FileLimits {
     pub fn for_unit(&self, unit: &FunctionMetrics) -> Limits {
         let file = FileContext {
             display: Path::new(""),
-            matched: Path::new(""),
             language: self.language,
             config: &self.config,
             test_file: self.test_file,
@@ -906,7 +1007,6 @@ mod tests {
             serde_json::from_str(include_str!("../../../config.default.json")).unwrap();
         let file = FileContext {
             display: Path::new("page.svelte"),
-            matched: Path::new("page.svelte"),
             language: Language::Svelte,
             config: &config,
             test_file: false,
