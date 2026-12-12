@@ -1551,6 +1551,34 @@ osv-scanner jobs; `Swatinem/rust-cache@v2` in every workflow including release;
 macos-aarch64, macos-x86_64, windows-x86_64 archives with checksums. The binary
 gates itself: CI runs `pickcheck check crates` and fails on violations.
 
+The `gitleaks` CI job scopes its scan by trigger so a finding on an unrelated
+branch never fails other pull requests: on `pull_request` it scans only
+`<base>..<head>` via `--log-opts`; on `push` to `main` it scans only the commits
+added by that push (`<before>..<after>`, or `<after>` when `<before>` is absent
+or all-zero); on the weekly `schedule` and manual `workflow_dispatch` triggers
+it scans the full repository history across all fetched refs. Every trigger
+passes `--diff-merges=first-parent` so merge conflict resolutions are scanned
+alongside normal commits. When `gitleaks` flags a verified false positive:
+
+1. **Rename or rewrite** the offending test fixture or variable so the rule no
+   longer matches (and rewrite the unmerged PR commits if the string already
+   entered branch history). The PR author can do this directly without altering
+   scanner configuration.
+2. **Inline `gitleaks:allow`** on the exact line when the literal or identifier
+   cannot be renamed cleanly (for example, a protocol field or fixed test
+   vector). Because `gitleaks` scans commit diffs, adding `gitleaks:allow` in a
+   later commit leaves the earlier commit's finding active; the PR author must
+   amend or rebase the affected unmerged commits so the annotation is present on
+   the commit that introduces the line. Adding an inline allow requires a
+   repository maintainer's approval during PR review. Once a false positive is
+   in immutable history, use the `.gitleaksignore` route below instead.
+3. **`.gitleaksignore` fingerprint** (`<commit>:<file>:<rule-id>:<line>`) only
+   when a verified false positive is already committed to immutable history
+   (such as `main`) and would fail full-history scans. Adding a fingerprint
+   requires a repository maintainer's approval during PR review, with a short
+   justification comment in the PR. Never allowlist a real secret; revoke and
+   rotate it first.
+
 The `corpus` CI job measures a pinned corpus of public, permissively licensed
 repositories. `tests/corpus/manifest.json` pins each repository by full commit
 SHA and records its license. `scripts/fetch-corpus.sh <dir>` validates the
