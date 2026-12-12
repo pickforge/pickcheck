@@ -6,7 +6,7 @@ inputs:
   version:
     description: Pinned Pickforge Talanton release version to install (without leading 'v').
     required: false
-    default: '0.6.0'
+    default: '0.7.0'
   sha256:
     description: Optional expected SHA-256 hex digest of the release archive. When omitted, verifies against the release's .sha256 file.
     required: false
