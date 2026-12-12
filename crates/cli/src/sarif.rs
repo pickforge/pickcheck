@@ -501,18 +501,20 @@ mod tests {
             "src/my%20file%231%3Fv%3D2%2500.ts"
         );
         assert_eq!(
-            artifact_uri(Path::new("a:b.js"), repo, Some(repo)),
-            "a%3Ab.js"
-        );
-        assert_eq!(
             artifact_uri(Path::new("src/café.ts"), repo, Some(repo)),
             "src/caf%C3%A9.ts"
         );
         #[cfg(not(windows))]
-        assert_eq!(
-            artifact_uri(Path::new("C:/a.js"), repo, Some(repo)),
-            "C%3A/a.js"
-        );
+        {
+            assert_eq!(
+                artifact_uri(Path::new("a:b.js"), repo, Some(repo)),
+                "a%3Ab.js"
+            );
+            assert_eq!(
+                artifact_uri(Path::new("C:/a.js"), repo, Some(repo)),
+                "C%3A/a.js"
+            );
+        }
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
