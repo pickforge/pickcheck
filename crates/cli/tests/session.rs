@@ -2210,13 +2210,15 @@ fn assert_without_session(state: &Path, root: &Path, session: &str) {
     if output.status.code() == Some(0) {
         let reason = block_reason(&output);
         assert!(reason.contains("--changed --verbose"), "{reason}");
+        assert!(text(&output.stderr).starts_with(note));
     } else {
-        // The loop guard keeps its own error when it cannot count the block.
+        // The loop guard keeps its own error when it cannot count the block,
+        // without writing the session-state note ahead of the error.
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert!(text(&output.stderr).contains("\nerror: "));
+        assert!(text(&output.stderr).starts_with("error: "));
+        assert!(!text(&output.stderr).contains(note));
     }
-    assert!(text(&output.stderr).starts_with(note));
 }
 
 /// The one state file of `kind` in the sessions directory.
@@ -2571,5 +2573,241 @@ fn working_tree_encoding_mismatch_preserves_unchanged_anonymous_debt() {
         stop_output.stdout.is_empty(),
         "stop blocked: {}",
         text(&stop_output.stdout)
+    );
+}
+
+#[test]
+fn stop_checks_recorded_tracked_file_hidden_by_clean_filter() {
+    let (dir, state) = repo(&[("a.js", &simple("a"))]);
+    let root = dir.path();
+    start(&state, root, "filter-stop");
+    fs::write(root.join(".git/clean.js"), simple("a")).unwrap();
+    git(root, &["config", "filter.z.clean", "cat .git/clean.js"]);
+    fs::write(root.join(".gitattributes"), "a.js filter=z\n").unwrap();
+    let grown = format!("{}{}", simple("a"), params("bad", 7));
+    fs::write(root.join("a.js"), grown).unwrap();
+    // Edit records `a.js` in the session log even though Git hides its diff.
+    let edit_reason = block_reason(&edit(&state, root, "filter-stop", "a.js"));
+    assert!(edit_reason.contains("FAIL a.js  1 function"), "{edit_reason}");
+    // Stop checks recorded regular tracked files missing from the diff too.
+    let stop_reason = block_reason(&stop(&state, root, "filter-stop"));
+    assert!(stop_reason.contains("FAIL a.js  1 function"), "{stop_reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_symlink_inside_newline_directory_is_followed_at_base() {
+    use std::os::unix::fs::symlink;
+
+    let strict = r#"{"limits":{"params":6}}"#;
+    let (dir, state) = repo(&[("shared.json", strict), ("a.js", &simple("a"))]);
+    let root = dir.path();
+    let nl = root.join("dir\nwith-nl");
+    fs::create_dir(&nl).unwrap();
+    symlink("../shared.json", nl.join(".pickcheck.json")).unwrap();
+    fs::write(nl.join("inner.json"), strict).unwrap();
+    symlink("inner.json", nl.join("via-nl.json")).unwrap();
+    let nested = nl.join("sub");
+    fs::create_dir(&nested).unwrap();
+    symlink("../via-nl.json", nested.join(".pickcheck.json")).unwrap();
+    fs::write(nested.join("b.js"), simple("b")).unwrap();
+    commit_all(root, "add symlinked configs in newline directory");
+
+    start(&state, root, "nl-link");
+    // Loosen the working-tree config; the base symlink chain inside the newline
+    // directory must still be followed in one `cat-file --batch --follow-symlinks -Z`
+    // call so the base limit of 6 blocks without inflating the command budget.
+    fs::write(nl.join("inner.json"), r#"{"limits":{"params":20}}"#).unwrap();
+    fs::write(nested.join("b.js"), params("b", 7)).unwrap();
+
+    let stop_input = json!({"hook_event_name":"Stop", "session_id":"nl-link", "cwd":root});
+    let (output, commands) = traced(&state, &stop_input);
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    let reason = block_reason(&output);
+    assert!(
+        reason.starts_with("note: .pickcheck.json changed in this diff; the config comes from "),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("FAIL dir\nwith-nl/sub/b.js  1 function"),
+        "{reason}"
+    );
+    let cat_batch_count = commands
+        .iter()
+        .filter(|cmd| cmd.starts_with("cat-file --batch"))
+        .count();
+    assert_eq!(cat_batch_count, 2, "{commands:#?}");
+
+    // A dangling config link inside a newline directory stays Unresolved and
+    // falls back with the session-state note, matching an ordinary path.
+    let dangling = root.join("dang\nling");
+    fs::create_dir(&dangling).unwrap();
+    symlink("missing.json", dangling.join(".pickcheck.json")).unwrap();
+    fs::write(dangling.join("d.js"), params("d", 7)).unwrap();
+    commit_all(root, "add dangling link in newline dir");
+    start(&state, root, "nl-dangling");
+    fs::write(
+        dangling.join("d.js"),
+        params("d", 7).replace("p0;", "p1;"),
+    )
+    .unwrap();
+    let output = stop(&state, root, "nl-dangling");
+    assert!(
+        text(&output.stderr).contains("hook session state unavailable"),
+        "stderr={}",
+        text(&output.stderr)
+    );
+    let reason = block_reason(&output);
+    assert!(reason.contains("FAIL dang\nling/d.js  1 function"), "{reason}");
+
+    // An escaping symlink inside a newline directory stays unresolved and falls
+    // back with the session-state note.
+    let escape = root.join("esc\ndir");
+    fs::create_dir(&escape).unwrap();
+    symlink("../../outside.json", escape.join(".pickcheck.json")).unwrap();
+    fs::write(escape.join("c.js"), simple("c")).unwrap();
+    commit_all(root, "add escaping link");
+    start(&state, root, "nl-escape");
+    fs::write(escape.join("c.js"), params("c", 7)).unwrap();
+    let output = stop(&state, root, "nl-escape");
+    assert!(
+        text(&output.stderr).contains("hook session state unavailable"),
+        "stderr={}",
+        text(&output.stderr)
+    );
+    let reason = block_reason(&output);
+    assert!(reason.contains("FAIL esc\ndir/c.js  1 function"), "{reason}");
+}
+
+#[test]
+fn loop_counter_error_does_not_print_session_state_note() {
+    let (dir, state) = repo(&[("a.js", &simple("a"))]);
+    let root = dir.path();
+    let session = "counter-err";
+    // Corrupt session anchor so the session gate falls back with a state note.
+    let sessions = state.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    start(&state, root, session);
+    for entry in fs::read_dir(&sessions).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "anchor") {
+            fs::write(&path, "not-a-commit\n").unwrap();
+        }
+    }
+    // Block the loop-counter file path by creating a directory with its name.
+    fs::create_dir_all(state.path().join(format!("{session}.count"))).unwrap();
+    fs::write(root.join("a.js"), params("bad", 7)).unwrap();
+
+    let input = json!({"hook_event_name":"Stop", "session_id":session, "cwd":root});
+    let output = hook(&state, "claude", &input);
+    assert_eq!(output.status.code(), Some(2));
+    let err = text(&output.stderr);
+    assert!(
+        !err.contains("hook session state unavailable"),
+        "state note printed before loop counter error: {err}"
+    );
+}
+
+#[test]
+fn session_hook_reads_user_config_through_snapshot() {
+    let (dir, state) = repo(&[("a.js", &simple("a"))]);
+    let root = dir.path();
+    let xdg = tempfile::tempdir().unwrap();
+    let user_dir = xdg.path().join("pickcheck");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(user_dir.join("config.json"), r#"{"limits":{"params":2}}"#).unwrap();
+
+    start(&state, root, "user-snap");
+    fs::write(root.join("a.js"), params("grown", 3)).unwrap();
+    let input = json!({"hook_event_name":"Stop", "session_id":"user-snap", "cwd":root});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+        .args(["hook", "claude"])
+        .env("PICKCHECK_HOME", state.path())
+        .env("XDG_CONFIG_HOME", xdg.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let reason = block_reason(&output);
+    assert!(reason.contains("FAIL a.js  1 function"), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_propagates_ls_files_failure_with_session_fallback_note() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, state) = repo(&[("a.js", &simple("a"))]);
+    let root = dir.path();
+    start(&state, root, "ls-files-err");
+    fs::write(root.join(".git/clean.js"), simple("a")).unwrap();
+    git(root, &["config", "filter.z.clean", "cat .git/clean.js"]);
+    fs::write(root.join(".gitattributes"), "a.js filter=z\n").unwrap();
+    let grown = format!("{}{}", simple("a"), params("bad", 7));
+    fs::write(root.join("a.js"), grown).unwrap();
+    let edit_reason = block_reason(&edit(&state, root, "ls-files-err", "a.js"));
+    assert!(edit_reason.contains("FAIL a.js  1 function"), "{edit_reason}");
+
+    // Wrap `git` so `ls-files --stage` fails while other commands pass through.
+    let bin = tempfile::tempdir().unwrap();
+    let real_git = String::from_utf8(
+        Command::new("which")
+            .arg("git")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let real_git = real_git.trim();
+    let wrapper = bin.path().join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--stage\" ]; then\n    echo 'injected ls-files failure' >&2\n    exit 128\n  fi\ndone\nexec \"{real_git}\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let stop_input = json!({"hook_event_name":"Stop", "session_id":"ls-files-err", "cwd":root});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+        .args(["hook", "claude"])
+        .env("PICKCHECK_HOME", state.path())
+        .env("PATH", path_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stop_input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("hook session state unavailable"),
+        "expected session fallback note on ls-files failure, stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("injected ls-files failure"),
+        "expected ls-files error details in fallback note, stderr={stderr}"
     );
 }

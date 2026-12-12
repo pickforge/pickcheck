@@ -594,7 +594,7 @@ pub(crate) fn tree_files(repo_root: &Path, commit: &str, dir: &Path) -> Result<V
 
 /// A path's content in the tree of a commit, read through links that stay
 /// inside the tree.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TreeFile {
     /// No file: no entry, a directory, or a path through a file.
     Missing,
@@ -604,58 +604,37 @@ pub(crate) enum TreeFile {
     Unresolved,
 }
 
-/// One path of `files_at`: a line of the batch request, or an answer that
-/// needs no request.
-enum TreeRequest {
-    Batch(String),
-    Answer(TreeFile),
-}
-
 /// The content of each of `paths`, relative to the repository root, at
-/// `commit`, from one `cat-file --batch --follow-symlinks`, or none when no
-/// path needs it. The batch request is line-based, so a path with a newline
-/// is first resolved by one `ls-tree` that takes the paths as arguments.
+/// `commit`, from one `cat-file --batch --follow-symlinks` (using `-Z`
+/// NUL-delimited framing when any path contains a newline), or none when
+/// `paths` is empty.
 pub(crate) fn files_at(repo_root: &Path, commit: &str, paths: &[PathBuf]) -> Result<Vec<TreeFile>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
     let paths = paths
         .iter()
         .map(|path| slash_path(path))
         .collect::<Vec<_>>();
-    let entries = newline_entries(repo_root, commit, &paths)?;
-    let requests = paths
-        .iter()
-        .map(|path| {
-            if path.contains('\n') {
-                newline_request(&entries, path)
-            } else {
-                TreeRequest::Batch(format!("{commit}:{path}\n"))
-            }
-        })
-        .collect::<Vec<_>>();
-    let input = requests
-        .iter()
-        .filter_map(|request| match request {
-            TreeRequest::Batch(line) => Some(line.as_str()),
-            TreeRequest::Answer(_) => None,
-        })
-        .collect::<String>();
-    let output = if input.is_empty() {
-        Vec::new()
+    let nul_delimited = paths.iter().any(|path| path.contains('\n'));
+    let delim = if nul_delimited { b'\0' } else { b'\n' };
+    let mut input = String::new();
+    for path in &paths {
+        input.push_str(commit);
+        input.push(':');
+        input.push_str(path);
+        input.push(char::from(delim));
+    }
+    let args: &[&str] = if nul_delimited {
+        &["cat-file", "--batch", "--follow-symlinks", "-Z"]
     } else {
-        batch(repo_root, input)?
+        &["cat-file", "--batch", "--follow-symlinks"]
     };
+    let output = cat_file_batch(repo_root, args, input)?;
     let mut rest = output.as_slice();
-    requests
-        .into_iter()
-        .map(|request| match request {
-            TreeRequest::Batch(_) => next_tree_file(&mut rest),
-            TreeRequest::Answer(answer) => Ok(answer),
-        })
+    (0..paths.len())
+        .map(|_| next_tree_file(&mut rest, delim))
         .collect()
-}
-
-/// The output of `cat-file --batch --follow-symlinks` for `input`.
-fn batch(repo_root: &Path, input: String) -> Result<Vec<u8>> {
-    cat_file_batch(repo_root, &["cat-file", "--batch", "--follow-symlinks"], input)
 }
 
 fn cat_file_batch(repo_root: &Path, args: &[&str], input: String) -> Result<Vec<u8>> {
@@ -680,94 +659,12 @@ fn cat_file_batch(repo_root: &Path, args: &[&str], input: String) -> Result<Vec<
     Ok(output.stdout)
 }
 
-/// A tree entry that `ls-tree` lists: its mode, type, and object name.
-struct TreeEntry {
-    mode: String,
-    kind: String,
-    object: String,
-}
-
-/// The entries at `commit` of every path in `paths` that has a newline and
-/// of each of its directories, by path, from one `ls-tree -t`. No such path
-/// runs no command.
-fn newline_entries(
-    repo_root: &Path,
-    commit: &str,
-    paths: &[String],
-) -> Result<BTreeMap<String, TreeEntry>> {
-    let mut specs = std::collections::BTreeSet::new();
-    for path in paths.iter().filter(|path| path.contains('\n')) {
-        let mut end = 0;
-        for part in path.split('/') {
-            end += part.len();
-            specs.insert(&path[..end]);
-            end += 1;
-        }
-    }
-    if specs.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let output = git_command(repo_root)
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-tree", "-z", "-t", commit, "--"])
-        .args(specs)
-        .output()
-        .context("failed to execute git ls-tree")?;
-    if !output.status.success() {
-        bail!(
-            "git ls-tree failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    Ok(listing
-        .split('\0')
-        .filter_map(|entry| {
-            let (meta, path) = entry.split_once('\t')?;
-            let mut fields = meta.split(' ').map(str::to_owned);
-            let entry = TreeEntry {
-                mode: fields.next()?,
-                kind: fields.next()?,
-                object: fields.next()?,
-            };
-            Some((path.to_owned(), entry))
-        })
-        .collect())
-}
-
-/// The request for `path`, which has a newline, from its `ls-tree`
-/// entries: its blob by object name, or the answer when a directory on the
-/// way is missing or not a tree. A link on the way cannot be followed here,
-/// so it is unresolved.
-fn newline_request(entries: &BTreeMap<String, TreeEntry>, path: &str) -> TreeRequest {
-    let mut end = 0;
-    for part in path.split('/') {
-        end += part.len();
-        let entry = entries.get(&path[..end]);
-        let last = end == path.len();
-        end += 1;
-        match entry {
-            None => return TreeRequest::Answer(TreeFile::Missing),
-            Some(entry) if entry.mode == "120000" => {
-                return TreeRequest::Answer(TreeFile::Unresolved);
-            }
-            Some(entry) if last && entry.kind == "blob" => {
-                return TreeRequest::Batch(format!("{}\n", entry.object));
-            }
-            Some(entry) if last || entry.kind != "tree" => {
-                return TreeRequest::Answer(TreeFile::Missing);
-            }
-            Some(_) => {}
-        }
-    }
-    TreeRequest::Answer(TreeFile::Missing)
-}
-
-/// Reads one `cat-file --batch --follow-symlinks` answer from `rest`.
-fn next_tree_file(rest: &mut &[u8]) -> Result<TreeFile> {
+/// Reads one `cat-file --batch --follow-symlinks` answer from `rest`,
+/// terminated by `delim` (`b'\n'` or `b'\0'` with `-Z`).
+fn next_tree_file(rest: &mut &[u8], delim: u8) -> Result<TreeFile> {
     let end = rest
         .iter()
-        .position(|byte| *byte == b'\n')
+        .position(|byte| *byte == delim)
         .context("truncated git cat-file output")?;
     let header = String::from_utf8_lossy(&rest[..end]).into_owned();
     *rest = &rest[end + 1..];
@@ -784,7 +681,7 @@ fn next_tree_file(rest: &mut &[u8]) -> Result<TreeFile> {
         .with_context(|| format!("unexpected git cat-file output {header}"))?;
     let body = rest
         .get(..size)
-        .filter(|_| rest.get(size) == Some(&b'\n'))
+        .filter(|_| rest.get(size) == Some(&delim))
         .context("truncated git cat-file output")?;
     *rest = &rest[size + 1..];
     Ok(match (fields.len(), kind) {
@@ -1008,24 +905,70 @@ fn git_command(cwd: &Path) -> Command {
 /// nor a skip-worktree or assume-unchanged entry. A Git failure, such as a
 /// path inside a submodule, is `false`.
 pub fn is_plainly_tracked(repo_root: &Path, path: &Path) -> bool {
-    let path = slash_path(path);
-    let Ok(output) = git_command(repo_root)
+    plainly_tracked_files(repo_root, &[path.to_path_buf()])
+        .is_ok_and(|tracked| tracked.contains(path))
+}
+
+/// The subset of `paths` (relative to `repo_root`) that the index tracks as
+/// plain regular files (`H`, mode `100644` or `100755`, single stage-0 entry).
+/// Batches lookups in bounded chunks of `git ls-files`.
+///
+/// # Errors
+///
+/// Fails if `git ls-files` cannot be executed or exits with a non-zero status.
+pub fn plainly_tracked_files(
+    repo_root: &Path,
+    paths: &[PathBuf],
+) -> Result<std::collections::BTreeSet<PathBuf>> {
+    let mut tracked = std::collections::BTreeSet::new();
+    let normalized = paths.iter().map(|path| slash_path(path)).collect::<Vec<_>>();
+    for chunk in ls_tree_chunks(&normalized) {
+        collect_plainly_tracked_chunk(repo_root, chunk, &mut tracked)?;
+    }
+    Ok(tracked)
+}
+
+fn collect_plainly_tracked_chunk(
+    repo_root: &Path,
+    chunk: &[String],
+    tracked: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<()> {
+    let wanted = chunk
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    let output = git_command(repo_root)
         .args(["ls-files", "--stage", "-v", "-z", "--"])
-        .arg(Pathspec::File(Path::new(&path)).arg())
+        .args(chunk.iter().map(|path| format!(":(top,literal){path}")))
         .output()
-    else {
-        return false;
-    };
+        .context("failed to execute git ls-files")?;
+    if !output.status.success() {
+        bail!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
     let listing = String::from_utf8_lossy(&output.stdout);
-    let mut entries = listing.split('\0').filter(|entry| !entry.is_empty());
-    let entry = match (entries.next(), entries.next()) {
-        (Some(entry), None) if output.status.success() => entry,
-        _ => return false,
-    };
-    entry.split_once('\t').is_some_and(|(meta, name)| {
+    let mut counts = BTreeMap::<&str, (usize, bool)>::new();
+    for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
+        let Some((meta, name)) = entry.split_once('\t') else {
+            continue;
+        };
+        if !wanted.contains(name) {
+            continue;
+        }
         let fields = meta.split(' ').collect::<Vec<_>>();
-        name == path && matches!(fields[..], ["H", "100644" | "100755", _, "0"])
-    })
+        let plain = matches!(fields[..], ["H", "100644" | "100755", _, "0"]);
+        let slot = counts.entry(name).or_insert((0, true));
+        slot.0 += 1;
+        slot.1 &= plain;
+    }
+    for (name, (count, plain)) in counts {
+        if count == 1 && plain {
+            tracked.insert(git_path(name));
+        }
+    }
+    Ok(())
 }
 
 /// The untracked files that Git does not ignore.
@@ -1214,7 +1157,7 @@ mod tests {
         );
         let mut rest = output.as_bytes();
         let answers = (0..7)
-            .map(|_| next_tree_file(&mut rest).unwrap())
+            .map(|_| next_tree_file(&mut rest, b'\n').unwrap())
             .collect::<Vec<_>>();
         assert!(rest.is_empty());
         use TreeFile::{Content, Missing, Unresolved};
@@ -1222,7 +1165,10 @@ mod tests {
         assert_eq!(answers[..4], expected);
         assert_eq!(answers[4..], [Unresolved, Unresolved, Unresolved]);
         for broken in ["0123 blob 5\n{}\n", "odd\n", "0123 blob x\n", "no newline"] {
-            assert!(next_tree_file(&mut broken.as_bytes()).is_err(), "{broken}");
+            assert!(
+                next_tree_file(&mut broken.as_bytes(), b'\n').is_err(),
+                "{broken}"
+            );
         }
     }
 
@@ -1248,6 +1194,13 @@ mod tests {
         fs::write(root.join("real/c.json"), "{}").unwrap();
         std::os::unix::fs::symlink("real", root.join("l\nk")).unwrap();
         std::os::unix::fs::symlink("c.json", root.join("a\nb/link.json")).unwrap();
+        std::os::unix::fs::symlink("missing.json", root.join("a\nb/dangling.json")).unwrap();
+        std::os::unix::fs::symlink("c.json/", root.join("a\nb/slash.json")).unwrap();
+        std::os::unix::fs::symlink("missing/../c.json", root.join("a\nb/dotdot.json")).unwrap();
+        std::os::unix::fs::symlink("../../outside.json", root.join("a\nb/escape.json")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", root.join("a\nb/abs.json")).unwrap();
+        std::os::unix::fs::symlink("loop2", root.join("a\nb/loop1")).unwrap();
+        std::os::unix::fs::symlink("loop1", root.join("a\nb/loop2")).unwrap();
         git(&["init", "-q"]);
         git(&["add", "-A"]);
         git(&[
@@ -1266,6 +1219,12 @@ mod tests {
             "a\nb/file/c.json",
             "a\nb/link.json",
             "l\nk/c.json",
+            "a\nb/dangling.json",
+            "a\nb/slash.json",
+            "a\nb/dotdot.json",
+            "a\nb/escape.json",
+            "a\nb/abs.json",
+            "a\nb/loop1",
             "gone\n/c.json",
             "real/c.json",
         ]
@@ -1278,6 +1237,12 @@ mod tests {
                 Missing,
                 Missing,
                 Missing,
+                Content(b"{}".to_vec()),
+                Content(b"{}".to_vec()),
+                Unresolved,
+                Missing,
+                Unresolved,
+                Unresolved,
                 Unresolved,
                 Unresolved,
                 Missing,

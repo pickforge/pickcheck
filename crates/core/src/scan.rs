@@ -169,7 +169,10 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
         collect_files(&roots, &match_base, &base_config.ignore, &[])?
     };
     let mut result = ScanResult::default();
-    if let Some(configs) = options.commit_configs {
+    if let Some(configs) = options
+        .commit_configs
+        .filter(|configs| !configs.is_working_snapshot())
+    {
         result.notes.push(format!(
             ".pickcheck.json changed in this diff; the config comes from {}",
             configs.commit()

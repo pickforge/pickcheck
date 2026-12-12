@@ -192,21 +192,57 @@ pub fn load_config(start: &Path, explicit: Option<&Path>) -> Result<ConfigResolu
     resolve(value, chain)
 }
 
-/// The repository configs of one commit that the lookups from a set of
-/// starts can reach, read with one Git command.
+/// The repository configs of one commit (or an in-memory snapshot of the
+/// working tree) that the lookups from a set of starts can reach, together
+/// with snapshots of the inherited user config and any `.pickcheck.json` above
+/// `repo_root` captured at the same instant.
 pub struct CommitConfigs {
     repo_root: PathBuf,
-    commit: String,
+    commit: Option<String>,
     /// The config of each directory a lookup reaches, by its path relative
     /// to the root.
     entries: BTreeMap<PathBuf, TreeFile>,
+    /// The working-tree config bytes read once when `read` ran, so a single
+    /// hook event never observes two states of a rewritten config.
+    working: BTreeMap<PathBuf, TreeFile>,
+    /// Snapshot of the user config (`config.json`) when `read` ran.
+    user_config: Option<(PathBuf, TreeFile)>,
+    /// Snapshot of the nearest `.pickcheck.json` above `repo_root` when `read`
+    /// ran.
+    parent_config: Option<(PathBuf, TreeFile)>,
     differs: bool,
 }
 
+fn read_snapshot_file(path: &Path) -> TreeFile {
+    if path.is_file() {
+        match fs::read(path) {
+            Ok(bytes) => TreeFile::Content(bytes),
+            Err(_) => TreeFile::Unresolved,
+        }
+    } else {
+        TreeFile::Missing
+    }
+}
+
+fn snapshot_optional(path: Option<PathBuf>) -> Option<(PathBuf, TreeFile)> {
+    let path = path?;
+    let entry = read_snapshot_file(&path);
+    Some((path, entry))
+}
+
+fn read_snapshot_text(path: &Path, entry: &TreeFile) -> Result<String> {
+    let TreeFile::Content(bytes) = entry else {
+        bail!("cannot read config {}", path.display());
+    };
+    String::from_utf8(bytes.clone())
+        .with_context(|| format!("invalid JSON in {}", path.display()))
+}
+
 impl CommitConfigs {
-    /// Reads the config at `commit` of every directory from each of `starts`
-    /// up to the repository root. A start is a file or a directory, as for
-    /// `load_config`.
+    /// Reads the config at `commit` and snapshots the working-tree config of
+    /// every directory from each of `starts` up to the repository root, plus
+    /// the inherited user and parent-directory configs. A start is a file or a
+    /// directory, as for `load_config`.
     pub fn read(repo_root: &Path, commit: &str, starts: &[PathBuf]) -> Result<Self> {
         let directories = starts
             .iter()
@@ -218,6 +254,15 @@ impl CommitConfigs {
             .map(|directory| directory.join(REPO_CONFIG))
             .collect::<Vec<_>>();
         let files = files_at(repo_root, commit, &paths)?;
+        let working = directories
+            .iter()
+            .map(|directory| {
+                let path = repo_root.join(directory).join(REPO_CONFIG);
+                (directory.to_path_buf(), read_snapshot_file(&path))
+            })
+            .collect();
+        let user_config = snapshot_optional(user_config_path().filter(|path| path.is_file()));
+        let parent_config = snapshot_optional(repo_root.parent().and_then(nearest_repo_config));
         let entries = directories
             .into_iter()
             .map(Path::to_path_buf)
@@ -225,8 +270,11 @@ impl CommitConfigs {
             .collect();
         let mut configs = Self {
             repo_root: repo_root.to_path_buf(),
-            commit: commit.to_owned(),
+            commit: Some(commit.to_owned()),
             entries,
+            working,
+            user_config,
+            parent_config,
             differs: false,
         };
         configs.differs = starts.iter().any(|start| configs.lookup_differs(start));
@@ -234,7 +282,47 @@ impl CommitConfigs {
     }
 
     pub fn commit(&self) -> &str {
-        &self.commit
+        self.commit.as_deref().unwrap_or("")
+    }
+
+    /// Whether this holds an in-memory snapshot of working-tree configs rather
+    /// than configs read from a base commit.
+    pub fn is_working_snapshot(&self) -> bool {
+        self.commit.is_none()
+    }
+
+    /// Returns an in-memory `CommitConfigs` backed by the working-tree and
+    /// inherited configs captured when `read` ran, preventing a single hook
+    /// event from reading a rewritten config from disk in two states.
+    pub fn working_snapshot(&self) -> Self {
+        Self {
+            repo_root: self.repo_root.clone(),
+            commit: None,
+            entries: self.working.clone(),
+            working: BTreeMap::new(),
+            user_config: self.user_config.clone(),
+            parent_config: self.parent_config.clone(),
+            differs: false,
+        }
+    }
+
+    fn user_layers(&self) -> Result<(Value, Vec<PathBuf>)> {
+        let mut value: Value =
+            serde_json::from_str(DEFAULTS).context("invalid embedded defaults")?;
+        let mut chain = vec![PathBuf::from("<built-in>")];
+        if let Some((path, entry)) = &self.user_config {
+            let text = read_snapshot_text(path, entry)?;
+            merge_text(&mut value, &text, path)?;
+            chain.push(path.clone());
+        }
+        Ok((value, chain))
+    }
+
+    fn parent_entry(&self) -> Result<Option<(PathBuf, String)>> {
+        let Some((path, entry)) = &self.parent_config else {
+            return Ok(None);
+        };
+        Ok(Some((path.clone(), read_snapshot_text(path, entry)?)))
     }
 
     /// Whether a working-tree lookup from a start reaches a config that
@@ -250,18 +338,28 @@ impl CommitConfigs {
             let Ok(relative) = directory.strip_prefix(&self.repo_root) else {
                 break;
             };
-            let path = directory.join(REPO_CONFIG);
-            let working = path.is_file().then(|| fs::read(&path).ok());
-            let same = match (self.entries.get(relative), &working) {
-                (Some(TreeFile::Missing), None) => true,
-                (Some(TreeFile::Content(base)), Some(Some(content))) => same_config(base, content),
+            let working = self.working.get(relative);
+            let same = match (self.entries.get(relative), working) {
+                (Some(TreeFile::Missing), Some(TreeFile::Missing)) => true,
+                (Some(TreeFile::Content(base)), Some(TreeFile::Content(content))) => {
+                    same_config(base, content)
+                }
                 _ => false,
             };
-            if !same || working.is_some() {
+            if !same || !matches!(working, Some(TreeFile::Missing) | None) {
                 return !same;
             }
         }
         false
+    }
+
+    fn label(&self, relative: &Path) -> PathBuf {
+        match &self.commit {
+            Some(commit) => {
+                PathBuf::from(format!("{commit}:{}", relative.join(REPO_CONFIG).display()))
+            }
+            None => self.repo_root.join(relative).join(REPO_CONFIG),
+        }
     }
 
     /// The nearest config directory from `dir` up to the root, relative to
@@ -271,26 +369,28 @@ impl CommitConfigs {
             let Ok(relative) = directory.strip_prefix(&self.repo_root) else {
                 break;
             };
-            let label = format!("{}:{}", self.commit, relative.join(REPO_CONFIG).display());
+            let label = self.label(relative);
             match self.entries.get(relative) {
                 Some(TreeFile::Missing) => continue,
                 Some(TreeFile::Content(_)) => return Ok(Some(relative.to_path_buf())),
-                Some(TreeFile::Unresolved) | None => bail!("cannot read config {label}"),
+                Some(TreeFile::Unresolved) | None => {
+                    bail!("cannot read config {}", label.display())
+                }
             }
         }
         Ok(None)
     }
 
     /// Reads a config entry returned by `nearest_dir`, labelled
-    /// `<commit>:<path>`.
+    /// `<commit>:<path>` (or the working-tree path for a working snapshot).
     fn read_entry(&self, relative: &Path) -> Result<(PathBuf, String)> {
-        let label = format!("{}:{}", self.commit, relative.join(REPO_CONFIG).display());
+        let label = self.label(relative);
         let Some(TreeFile::Content(bytes)) = self.entries.get(relative) else {
-            bail!("cannot read config {label}");
+            bail!("cannot read config {}", label.display());
         };
         let text = String::from_utf8(bytes.clone())
-            .with_context(|| format!("invalid JSON in {label}"))?;
-        Ok((PathBuf::from(label), text))
+            .with_context(|| format!("invalid JSON in {}", label.display()))?;
+        Ok((label, text))
     }
 
     /// The nearest config from `start` up to the root, labelled
@@ -327,6 +427,7 @@ enum ConfigSource {
     None,
     File(PathBuf),
     Commit(PathBuf),
+    ParentSnapshot,
 }
 
 /// Caches built-in/user config layers, per-directory `.pickcheck.json`
@@ -344,7 +445,10 @@ impl<'a> ConfigCache<'a> {
         explicit: Option<&Path>,
         commit_configs: Option<&'a CommitConfigs>,
     ) -> Result<Self> {
-        let (base, _) = user_layers()?;
+        let (base, _) = match commit_configs {
+            Some(configs) => configs.user_layers()?,
+            None => user_layers()?,
+        };
         let explicit = match (commit_configs, explicit) {
             (None, Some(path)) => {
                 let mut value = base.clone();
@@ -391,11 +495,8 @@ impl<'a> ConfigCache<'a> {
         {
             let source = match configs.nearest_dir(dir)? {
                 Some(relative) => ConfigSource::Commit(relative),
-                None => configs
-                    .repo_root
-                    .parent()
-                    .and_then(nearest_repo_config)
-                    .map_or(ConfigSource::None, ConfigSource::File),
+                None if configs.parent_config.is_some() => ConfigSource::ParentSnapshot,
+                None => ConfigSource::None,
             };
             let resolved = self.resolve_source(&source)?;
             self.by_dir.insert(dir.to_path_buf(), Arc::clone(&resolved));
@@ -445,6 +546,14 @@ impl<'a> ConfigCache<'a> {
                 let (label, text) = configs.read_entry(relative)?;
                 merge_text(&mut value, &text, &label)?;
             }
+            ConfigSource::ParentSnapshot => {
+                let configs = self
+                    .commit_configs
+                    .expect("parent snapshot requires CommitConfigs");
+                if let Some((path, text)) = configs.parent_entry()? {
+                    merge_text(&mut value, &text, &path)?;
+                }
+            }
         }
         let config = resolve(value, Vec::new())?.config;
         let resolved = Arc::new(ResolvedConfig::from_config(config)?);
@@ -475,20 +584,19 @@ fn lookup_directory(start: &Path) -> &Path {
     }
 }
 
-/// Like `load_config`, but the repository layer comes from `configs`: the
-/// nearest `.pickcheck.json` in that commit's tree from `start` up to the
-/// repository root, then the working tree above the root. A `start` outside
-/// the repository resolves as `load_config` does.
+/// Like `load_config`, but the repository layer comes from `configs` (and
+/// inherited user/parent configs come from the snapshot captured alongside it).
+/// A `start` outside the repository resolves as `load_config` does.
 pub fn load_config_at(start: &Path, configs: &CommitConfigs) -> Result<ConfigResolution> {
     if !start.starts_with(&configs.repo_root) {
         return load_config(start, None);
     }
-    let (mut value, mut chain) = user_layers()?;
+    let (mut value, mut chain) = configs.user_layers()?;
     if let Some((label, text)) = configs.nearest(start)? {
         merge_text(&mut value, &text, &label)?;
         chain.push(label);
-    } else if let Some(path) = configs.repo_root.parent().and_then(nearest_repo_config) {
-        merge_file(&mut value, &path)?;
+    } else if let Some((path, text)) = configs.parent_entry()? {
+        merge_text(&mut value, &text, &path)?;
         chain.push(path);
     }
     resolve(value, chain)
@@ -1209,6 +1317,69 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let outside_cfg = commit_cache.for_dir(outside.path()).unwrap();
         assert_eq!(outside_cfg.config.limits.depth, Some(4));
+
+        // Working-tree snapshot keeps the bytes captured when `read` ran,
+        // even if `.pickcheck.json` is rewritten on disk afterward.
+        let working_snapshot = commit_configs.working_snapshot();
+        assert!(working_snapshot.is_working_snapshot());
+        assert_eq!(working_snapshot.commit(), "");
+        fs::write(root.join(REPO_CONFIG), r#"{"limits":{"depth":99}}"#).unwrap();
+        let resolved = load_config_at(&root, &working_snapshot).unwrap();
+        assert_eq!(resolved.config.limits.depth, Some(9));
+    }
+
+    #[test]
+    fn commit_configs_snapshots_inherited_parent_config() {
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let parent_dir = tempfile::tempdir().unwrap();
+        let parent_root = crate::physical(parent_dir.path());
+        fs::write(parent_root.join(REPO_CONFIG), r#"{"limits":{"params":6}}"#).unwrap();
+        let child_repo = parent_root.join("repo");
+        fs::create_dir(&child_repo).unwrap();
+        fs::write(child_repo.join("a.js"), "function f() {}\n").unwrap();
+        git(&child_repo, &["init", "-q"]);
+        git(&child_repo, &["config", "user.email", "test@example.com"]);
+        git(&child_repo, &["config", "user.name", "Test"]);
+        git(&child_repo, &["add", "."]);
+        git(&child_repo, &["commit", "-qm", "initial"]);
+        let child_commit = git(&child_repo, &["rev-parse", "HEAD"]);
+        let child_configs = CommitConfigs::read(
+            &child_repo,
+            &child_commit,
+            std::slice::from_ref(&child_repo),
+        )
+        .unwrap();
+        let child_working = child_configs.working_snapshot();
+        fs::write(parent_root.join(REPO_CONFIG), r#"{"limits":{"params":20}}"#).unwrap();
+        assert_eq!(
+            load_config_at(&child_repo, &child_configs)
+                .unwrap()
+                .config
+                .limits
+                .params,
+            Some(6)
+        );
+        assert_eq!(
+            load_config_at(&child_repo, &child_working)
+                .unwrap()
+                .config
+                .limits
+                .params,
+            Some(6)
+        );
+        let mut child_cache = ConfigCache::new(None, Some(&child_working)).unwrap();
+        assert_eq!(
+            child_cache.for_dir(&child_repo).unwrap().config.limits.params,
+            Some(6)
+        );
     }
 
     #[test]
