@@ -157,6 +157,16 @@ fn a_sequence_sits_at_its_operator() {
             (4, 10, "sequence ??")
         ]
     );
+    let shell = "f() {\n  test -n \"$1\" &&\n    test -n \"$2\" ||\n    echo ok\n  [ -n \"$1\" -a -n \"$2\" -o -n \"$3\" ]\n}\n";
+    assert_eq!(
+        positions(Language::Shell, shell),
+        [
+            (2, 16, "sequence &&"),
+            (3, 18, "sequence ||"),
+            (5, 13, "sequence -a"),
+            (5, 24, "sequence -o"),
+        ]
+    );
 }
 
 #[test]
@@ -185,5 +195,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Go, go),
         [(4, 2, "if"), (6, 4, "else if"), (8, 4, "else")]
+    );
+    let shell = "f() {\n  if [ -n \"$1\" ]; then\n    echo 1\n  elif [ -n \"$2\" ]; then\n    echo 2\n  else\n    echo 3\n  fi\n}\n";
+    assert_eq!(
+        positions(Language::Shell, shell),
+        [(2, 3, "if"), (4, 3, "else if"), (6, 3, "else")]
     );
 }

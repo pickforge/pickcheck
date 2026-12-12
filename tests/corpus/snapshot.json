@@ -1690,9 +1690,48 @@
             "params": 0,
             "widget_depth": 0
           }
+        },
+        "shell": {
+          "digest": "32f583a4bdd0fc5b",
+          "files": 5,
+          "functions": 4,
+          "histograms": {
+            "bool_ops": {
+              "0": 4
+            },
+            "cognitive": {
+              "0": 4
+            },
+            "complexity": {
+              "1": 4
+            },
+            "depth": {
+              "0": 4
+            },
+            "lines": {
+              "3": 2,
+              "11": 1,
+              "17": 1
+            },
+            "params": {
+              "0": 4
+            },
+            "widget_depth": {
+              "0": 4
+            }
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 5
+      "unverified": 0
     },
     "flask": {
       "commit": "49943b5a94413a530761350f04e896f76e8d620e",
@@ -1847,9 +1886,32 @@
             "params": 11,
             "widget_depth": 0
           }
+        },
+        "shell": {
+          "digest": "cbf29ce484222325",
+          "files": 1,
+          "functions": 0,
+          "histograms": {
+            "bool_ops": {},
+            "cognitive": {},
+            "complexity": {},
+            "depth": {},
+            "lines": {},
+            "params": {},
+            "widget_depth": {}
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 1
+      "unverified": 0
     },
     "fzf": {
       "commit": "ed173e71e44b2a5fa6264ecf232a153dee6994d0",
@@ -2157,9 +2219,97 @@
             "params": 28,
             "widget_depth": 0
           }
+        },
+        "shell": {
+          "digest": "851e42176c6fbdf9",
+          "files": 6,
+          "functions": 42,
+          "histograms": {
+            "bool_ops": {
+              "0": 24,
+              "1": 8,
+              "2": 3,
+              "3": 6,
+              "4": 1
+            },
+            "cognitive": {
+              "0": 18,
+              "1": 5,
+              "2": 5,
+              "3": 3,
+              "4": 1,
+              "5": 2,
+              "7": 1,
+              "8": 4,
+              "11": 1,
+              "12": 1,
+              "42": 1
+            },
+            "complexity": {
+              "1": 18,
+              "2": 5,
+              "3": 5,
+              "4": 2,
+              "5": 3,
+              "6": 1,
+              "7": 1,
+              "8": 3,
+              "9": 1,
+              "10": 1,
+              "12": 1,
+              "22": 1
+            },
+            "depth": {
+              "0": 23,
+              "1": 10,
+              "2": 6,
+              "3": 2,
+              "5": 1
+            },
+            "lines": {
+              "3": 8,
+              "4": 1,
+              "5": 6,
+              "6": 2,
+              "7": 1,
+              "8": 3,
+              "9": 1,
+              "10": 1,
+              "11": 3,
+              "12": 1,
+              "14": 1,
+              "15": 1,
+              "16": 3,
+              "19": 1,
+              "21": 1,
+              "23": 1,
+              "26": 1,
+              "27": 1,
+              "33": 1,
+              "41": 1,
+              "46": 1,
+              "62": 1,
+              "197": 1
+            },
+            "params": {
+              "0": 42
+            },
+            "widget_depth": {
+              "0": 42
+            }
+          },
+          "violations": {
+            "bool_ops": 1,
+            "cognitive": 1,
+            "complexity": 0,
+            "depth": 1,
+            "lines": 1,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 17
+      "unverified": 11
     },
     "gallery": {
       "commit": "d12640d4b08ee6e706fd8c64a83fba0620c9aa8d",
@@ -3118,9 +3268,57 @@
             "params": 1,
             "widget_depth": 0
           }
+        },
+        "shell": {
+          "digest": "91471c3713a6619a",
+          "files": 2,
+          "functions": 11,
+          "histograms": {
+            "bool_ops": {
+              "0": 10,
+              "1": 1
+            },
+            "cognitive": {
+              "0": 1,
+              "1": 9,
+              "3": 1
+            },
+            "complexity": {
+              "1": 1,
+              "2": 7,
+              "3": 2,
+              "4": 1
+            },
+            "depth": {
+              "0": 1,
+              "1": 10
+            },
+            "lines": {
+              "6": 6,
+              "7": 1,
+              "8": 1,
+              "10": 2,
+              "16": 1
+            },
+            "params": {
+              "0": 11
+            },
+            "widget_depth": {
+              "0": 11
+            }
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 4
+      "unverified": 2
     },
     "shadcn-svelte": {
       "commit": "23daf0e26e65e247e49a18b9757b19c4f95437e0",
@@ -3638,6 +3836,29 @@
             "widget_depth": 0
           }
         },
+        "shell": {
+          "digest": "cbf29ce484222325",
+          "files": 3,
+          "functions": 0,
+          "histograms": {
+            "bool_ops": {},
+            "cognitive": {},
+            "complexity": {},
+            "depth": {},
+            "lines": {},
+            "params": {},
+            "widget_depth": {}
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
+        },
         "svelte": {
           "digest": "56fa5ca29c276687",
           "files": 687,
@@ -4002,7 +4223,7 @@
           }
         }
       },
-      "unverified": 3
+      "unverified": 0
     },
     "zod": {
       "commit": "d40c329910436e528d3c26cb1b9179e05abebf05",
@@ -4062,6 +4283,29 @@
             "complexity": 0,
             "depth": 0,
             "lines": 1,
+            "params": 0,
+            "widget_depth": 0
+          }
+        },
+        "shell": {
+          "digest": "cbf29ce484222325",
+          "files": 2,
+          "functions": 0,
+          "histograms": {
+            "bool_ops": {},
+            "cognitive": {},
+            "complexity": {},
+            "depth": {},
+            "lines": {},
+            "params": {},
+            "widget_depth": {}
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
             "params": 0,
             "widget_depth": 0
           }
@@ -4458,7 +4702,7 @@
           }
         }
       },
-      "unverified": 2
+      "unverified": 0
     }
   }
 }

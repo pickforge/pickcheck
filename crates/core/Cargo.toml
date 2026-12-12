@@ -13,6 +13,7 @@ ignore.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
 tree-sitter-dart.workspace = true
 tree-sitter-go.workspace = true
 tree-sitter-javascript.workspace = true

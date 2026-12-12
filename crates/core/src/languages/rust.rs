@@ -24,6 +24,7 @@ pub(super) const DEF: LanguageDef = LanguageDef {
         "loop_expression",
     ],
     non_default_arm_kinds: &["match_arm"],
+    default_arm_wildcard: Some("_"),
     alternative_field_decisions: &["let_declaration"],
     decision_operator_nodes: &[("binary_expression", &["&&", "||"])],
     bool_op_operator_nodes: &[("binary_expression", &["&&", "||"])],
