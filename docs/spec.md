@@ -652,18 +652,36 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
 Binary: `pickcheck`.
 
 ```
-pickcheck check [--changed] [--base <ref> [--fail-on <statuses>]] [--verbose|--summary] [--format text|json] [--config <path>] [paths…]
-pickcheck explain <file>[:<line>] [--function <name>] [--format text|json] [--config <path>]
-pickcheck tests [--base <ref> [--fail-on <statuses>]] [--format text|json] [--config <path>] [path]
+pickcheck [--color auto|always|never] check [--changed] [--base <ref> [--fail-on <statuses>]] [--verbose|--summary] [--format text|json|sarif] [--config <path>] [paths…]
+pickcheck [--color auto|always|never] explain <file>[:<line>] [--function <name>] [--format text|json] [--config <path>]
+pickcheck [--color auto|always|never] tests [--base <ref> [--fail-on <statuses>]] [--format text|json] [--config <path>] [path]
 pickcheck hook claude
 pickcheck hook codex
 pickcheck hook cursor
 pickcheck hook grok
 pickcheck init
-pickcheck doctor [--coverage]
+pickcheck [--color auto|always|never] doctor [--coverage]
 pickcheck update [--check]
 pickcheck --version
 ```
+
+### Terminal styling (`--color`)
+
+Text output uses the Marble and Ember palette when writing to an interactive
+terminal: ember (`#FF7A1A`) on `FAIL` labels, over-limit `explain` verdicts,
+and `error:` prefixes; marble (`#E9E6DF`) on `PASS` labels and the `doctor`
+header; and muted (`#8B8B93`) on `WARN`, `UNVERIFIED`, `DETAILS` / `EXPLAIN`
+hints, `nesting` labels, `base` summary lines, `doctor` labels, and `note:`
+lines. Stripping ANSI SGR sequences always produces the exact plain text output.
+
+`--color` accepts `auto` (default), `always`, and `never`:
+
+- `auto` enables styling only when the target stream (stdout or stderr) is a
+  TTY, `NO_COLOR` is unset or empty, and `TERM` is not `dumb`.
+- `always` enables styling on text streams even when piped.
+- `never` disables styling unconditionally.
+- `hook` commands, `--format json`, and `--format sarif` always emit plain text
+  regardless of `--color`.
 
 ### `check`
 

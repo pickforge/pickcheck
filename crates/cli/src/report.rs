@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pickcheck_core::{Metric, ScanResult, Violation};
 
-use crate::Scope;
+use crate::{Scope, style::Palette};
 
 const SUMMARY_PATH_LIMIT: usize = 20;
 
@@ -12,11 +12,11 @@ struct FileFailures {
     violations: usize,
 }
 
-pub(crate) fn detailed(result: &ScanResult, scope: Scope<'_>) -> String {
+pub(crate) fn detailed(result: &ScanResult, scope: Scope<'_>, palette: Palette) -> String {
     let violations = result.violations.iter().map(|item| {
         format!(
             "{} {}:{} {}  {} {} > {}{}",
-            label(scope, item),
+            palette.label(label(scope, item)),
             item.file.display(),
             item.line,
             item.function,
@@ -26,51 +26,62 @@ pub(crate) fn detailed(result: &ScanResult, scope: Scope<'_>) -> String {
             baseline_suffix(item)
         )
     });
-    let unverified = result
-        .unverified
-        .iter()
-        .map(|item| format!("UNVERIFIED {}  {}", item.file.display(), item.reason));
+    let unverified = result.unverified.iter().map(|item| {
+        format!(
+            "{} {}  {}",
+            palette.label("UNVERIFIED"),
+            item.file.display(),
+            item.reason
+        )
+    });
     let explain = result
         .violations
         .iter()
         .any(|item| item.metric == Metric::Cognitive.name())
-        .then(|| "EXPLAIN pickcheck explain <file>:<line>".to_owned());
+        .then(|| palette.muted("EXPLAIN pickcheck explain <file>:<line>"));
     lines(violations.chain(unverified).chain(explain))
 }
 
 pub(crate) fn summary(result: &ScanResult, scope: Scope<'_>) -> String {
+    summary_styled(result, scope, Palette::PLAIN)
+}
+
+pub(crate) fn summary_styled(result: &ScanResult, scope: Scope<'_>, palette: Palette) -> String {
     let changed = scope.is_diff();
     let (failing, warned): (Vec<&Violation>, Vec<&Violation>) =
         result.violations.iter().partition(|item| scope.fails(item));
     let failures = group_failures(failing);
     let warnings = group_failures(warned);
     let mut output = Vec::new();
-    output.extend(total_line("FAIL", &failures, changed));
+    output.extend(total_line("FAIL", &failures, changed, palette));
     if !result.unverified.is_empty() {
         output.push(format!(
-            "UNVERIFIED {} {}",
+            "{} {} {}",
+            palette.label("UNVERIFIED"),
             result.unverified.len(),
             scoped_noun("file", result.unverified.len(), changed)
         ));
     }
-    output.extend(total_line("WARN", &warnings, changed));
+    output.extend(total_line("WARN", &warnings, changed, palette));
 
-    let rows = file_rows("FAIL", &failures)
-        .chain(
-            result
-                .unverified
-                .iter()
-                .map(|item| format!("UNVERIFIED {}  {}", item.file.display(), item.reason)),
-        )
-        .chain(file_rows("WARN", &warnings))
+    let rows = file_rows("FAIL", &failures, palette)
+        .chain(result.unverified.iter().map(|item| {
+            format!(
+                "{} {}  {}",
+                palette.label("UNVERIFIED"),
+                item.file.display(),
+                item.reason
+            )
+        }))
+        .chain(file_rows("WARN", &warnings, palette))
         .collect::<Vec<_>>();
     let total = rows.len();
     output.extend(rows.into_iter().take(SUMMARY_PATH_LIMIT));
     if total > SUMMARY_PATH_LIMIT {
-        output.push(format!("... {} more files", total - SUMMARY_PATH_LIMIT));
+        output.push(palette.muted(&format!("... {} more files", total - SUMMARY_PATH_LIMIT)));
     }
     if total > 0 {
-        output.push(details_hint(scope));
+        output.push(palette.muted(&details_hint(scope)));
     }
     lines(output)
 }
@@ -111,7 +122,12 @@ fn baseline_suffix(item: &Violation) -> String {
 
 type FileGroups<'a> = BTreeMap<&'a std::path::Path, FileFailures>;
 
-fn total_line(label: &str, groups: &FileGroups<'_>, changed: bool) -> Option<String> {
+fn total_line(
+    label: &str,
+    groups: &FileGroups<'_>,
+    changed: bool,
+    palette: Palette,
+) -> Option<String> {
     if groups.is_empty() {
         return None;
     }
@@ -121,7 +137,8 @@ fn total_line(label: &str, groups: &FileGroups<'_>, changed: bool) -> Option<Str
         .sum::<usize>();
     let violations = groups.values().map(|group| group.violations).sum::<usize>();
     Some(format!(
-        "{label} {} {}, {functions} {}, {violations} {}",
+        "{} {} {}, {functions} {}, {violations} {}",
+        palette.label(label),
         groups.len(),
         scoped_noun("file", groups.len(), changed),
         plural("function", functions),
@@ -129,10 +146,15 @@ fn total_line(label: &str, groups: &FileGroups<'_>, changed: bool) -> Option<Str
     ))
 }
 
-fn file_rows<'a>(label: &'a str, groups: &'a FileGroups<'_>) -> impl Iterator<Item = String> + 'a {
+fn file_rows<'a>(
+    label: &'a str,
+    groups: &'a FileGroups<'_>,
+    palette: Palette,
+) -> impl Iterator<Item = String> + 'a {
     groups.iter().map(move |(file, group)| {
         format!(
-            "{label} {}  {} {}, {} {}",
+            "{} {}  {} {}, {} {}",
+            palette.label(label),
             file.display(),
             group.functions.len(),
             plural("function", group.functions.len()),
@@ -279,7 +301,7 @@ mod tests {
     fn empty_reports_are_silent() {
         let result = ScanResult::default();
         assert!(summary(&result, Scope::Changed).is_empty());
-        assert!(detailed(&result, Scope::Paths).is_empty());
+        assert!(detailed(&result, Scope::Paths, Palette::PLAIN).is_empty());
         assert!(unverified_notes(&result).is_empty());
     }
 

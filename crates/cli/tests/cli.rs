@@ -2381,3 +2381,113 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
     assert!(err_outputs.contains("exit-code=2\n"));
     assert!(err_outputs.contains("has-sarif=false\n"));
 }
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn color_always_applies_marble_and_ember_without_altering_plain_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join(".pickcheck.json"),
+        r#"{"limits":{"cognitive":1},"tests":{"budget":{"max_ratio":0.5}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("bad.js"),
+        "function bad(a) { if (a) { if (a) { return 1; } } return 0; }\n",
+    )
+    .unwrap();
+    fs::write(root.join("bad.test.js"), "test('x', () => {\n  a();\n});\n").unwrap();
+    fs::write(root.join("note.kt"), "fun f() = 1\n").unwrap();
+
+    for args in [
+        &["check", "bad.js", "note.kt"][..],
+        &["check", "--summary", "bad.js", "note.kt"][..],
+        &["explain", "bad.js:1"][..],
+        &["tests", "."][..],
+        &["doctor"][..],
+    ] {
+        let plain = command_output(root, args);
+        let mut colored_args = vec!["--color", "always"];
+        colored_args.extend_from_slice(args);
+        let colored = command_output(root, &colored_args);
+        let plain_out = String::from_utf8_lossy(&plain.stdout);
+        let colored_out = String::from_utf8_lossy(&colored.stdout);
+        assert_eq!(plain.status.code(), colored.status.code(), "{args:?}");
+        assert!(!plain_out.contains('\x1b'), "piped auto stayed plain: {args:?}");
+        assert!(colored_out.contains('\x1b'), "always colored: {args:?}");
+        assert_eq!(strip_ansi(&colored_out), plain_out, "{args:?}");
+    }
+
+    let err = command_output(root, &["--color", "always", "check", "--changed"]);
+    assert_eq!(err.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&err.stderr);
+    assert!(stderr.contains("\x1b[1;38;2;255;122;26merror:\x1b[0m"));
+}
+
+#[test]
+fn color_never_hooks_json_and_sarif_emit_zero_ansi_escapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("bad.js"),
+        "function bad(a, b, c, d, e, f, g) { return a; }\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["--color", "never", "check", "bad.js"][..],
+        &["--color", "always", "check", "--format", "json", "bad.js"][..],
+        &["--color", "always", "check", "--format", "sarif", "bad.js"][..],
+    ] {
+        let out = command_output(root, args);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains('\x1b'), "{args:?}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains('\x1b'), "{args:?}");
+    }
+
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "cwd": root,
+        "tool_name": "Edit",
+        "tool_input": {"file_path": root.join("bad.js")}
+    })
+    .to_string();
+    let mut child = binary()
+        .args(["--color", "always", "hook", "claude"])
+        .env("PICKCHECK_HOME", state.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let hook = child.wait_with_output().unwrap();
+    assert!(hook.status.success());
+    let stdout = String::from_utf8_lossy(&hook.stdout);
+    assert!(stdout.contains("\"decision\":\"block\""));
+    assert!(!stdout.contains('\x1b'));
+    assert!(!String::from_utf8_lossy(&hook.stderr).contains('\x1b'));
+}

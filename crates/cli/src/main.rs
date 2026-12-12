@@ -6,6 +6,7 @@ mod hooks;
 mod report;
 mod sarif;
 mod session;
+mod style;
 mod update;
 
 use std::{
@@ -25,6 +26,9 @@ use serde::Serialize;
 #[derive(Parser)]
 #[command(name = "pickcheck", version)]
 struct Cli {
+    /// Color output for text reports. Hooks, JSON, and SARIF stay plain.
+    #[arg(long, value_enum, default_value = "auto", global = true)]
+    color: style::ColorChoice,
     #[command(subcommand)]
     command: Command,
 }
@@ -181,6 +185,12 @@ enum Harness {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let is_hook = matches!(cli.command, Command::Hook { .. });
+    let stderr_palette = if is_hook {
+        style::Palette::PLAIN
+    } else {
+        style::Palette::stderr(cli.color)
+    };
     let notice = cli.command.update_notice();
     let outcome = on_measurement_stack(|| run(cli))
         .context("cannot start the measurement thread")
@@ -193,13 +203,26 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
         Err(error) => {
-            eprintln!("error: {error:#}");
+            eprintln!("{} {error:#}", stderr_palette.ember("error:"));
             ExitCode::from(2)
         }
     }
 }
 
+struct CheckRequest<'a> {
+    scope: Scope<'a>,
+    verbose: bool,
+    summary: bool,
+    format: CheckFormat,
+    config: Option<&'a Path>,
+    paths: &'a [PathBuf],
+    stdout_palette: style::Palette,
+    stderr_palette: style::Palette,
+}
+
 fn run(cli: Cli) -> Result<u8> {
+    let stdout_palette = style::Palette::stdout(cli.color);
+    let stderr_palette = style::Palette::stderr(cli.color);
     match cli.command {
         Command::Check {
             changed,
@@ -220,14 +243,30 @@ fn run(cli: Cli) -> Result<u8> {
                 (true, None) => Scope::Changed,
                 (false, None) => Scope::Paths,
             };
-            run_check(scope, verbose, summary, format, config.as_deref(), &paths)
+            run_check(&CheckRequest {
+                scope,
+                verbose,
+                summary,
+                format,
+                config: config.as_deref(),
+                paths: &paths,
+                stdout_palette,
+                stderr_palette,
+            })
         }
         Command::Explain {
             target,
             function,
             format,
             config,
-        } => explain::run(&target, function.as_deref(), format, config.as_deref()),
+        } => explain::run(
+            &target,
+            function.as_deref(),
+            format,
+            config.as_deref(),
+            stdout_palette,
+            stderr_palette,
+        ),
         Command::Tests {
             base,
             fail_on,
@@ -240,6 +279,7 @@ fn run(cli: Cli) -> Result<u8> {
             fail_on.as_deref(),
             format,
             config.as_deref(),
+            stdout_palette,
         ),
         Command::Hook { harness } => hooks::run(match harness {
             Harness::Claude => hooks::Harness::Claude,
@@ -248,27 +288,27 @@ fn run(cli: Cli) -> Result<u8> {
             Harness::Grok => hooks::Harness::Grok,
         }),
         Command::Init => init(),
-        Command::Doctor { coverage } => doctor(coverage),
+        Command::Doctor { coverage } => doctor(coverage, stdout_palette),
         Command::Update { check } => update::command(check),
     }
 }
 
-fn run_check(
-    scope: Scope<'_>,
-    verbose: bool,
-    summary: bool,
-    format: CheckFormat,
-    config: Option<&Path>,
-    paths: &[PathBuf],
-) -> Result<u8> {
+fn run_check(request: &CheckRequest<'_>) -> Result<u8> {
     let cwd = env::current_dir().context("cannot determine current directory")?;
-    validate_output_options(scope.flag(), verbose, summary, format, paths, &cwd)?;
-    let changes = match scope {
+    validate_output_options(
+        request.scope.flag(),
+        request.verbose,
+        request.summary,
+        request.format,
+        request.paths,
+        &cwd,
+    )?;
+    let changes = match request.scope {
         Scope::Paths => None,
         Scope::Changed => Some(changed_files(&cwd)?),
         Scope::Base { base, .. } => Some(changed_files_since(&cwd, base)?),
     };
-    if let Some(flag) = scope.flag()
+    if let Some(flag) = request.scope.flag()
         && changes.as_ref().is_some_and(|item| item.fallback)
     {
         anyhow::bail!(
@@ -277,25 +317,25 @@ fn run_check(
     }
     let result = scan(&ScanOptions {
         cwd: &cwd,
-        paths,
-        explicit_config: config,
+        paths: request.paths,
+        explicit_config: request.config,
         changed: changes.as_ref(),
         commit_configs: None,
     })?;
     let commit = changes.as_ref().and_then(|item| item.base.as_deref());
-    match format {
+    match request.format {
         CheckFormat::Text => {
             for note in &result.notes {
-                eprintln!("note: {note}");
+                eprintln!("{}", request.stderr_palette.muted(&format!("note: {note}")));
             }
-            let output = if summary || (scope.is_diff() && !verbose) {
-                report::summary(&result, scope)
+            let output = if request.summary || (request.scope.is_diff() && !request.verbose) {
+                report::summary_styled(&result, request.scope, request.stdout_palette)
             } else {
-                report::detailed(&result, scope)
+                report::detailed(&result, request.scope, request.stdout_palette)
             };
             print!("{output}");
         }
-        CheckFormat::Json => print_json(&result, scope, commit)?,
+        CheckFormat::Json => print_json(&result, request.scope, commit)?,
         CheckFormat::Sarif => {
             let physical_cwd = physical(&cwd);
             let repo_root = match &changes {
@@ -304,12 +344,21 @@ fn run_check(
             };
             println!(
                 "{}",
-                sarif::render(&result, scope, commit, &physical_cwd, repo_root.as_deref())?
+                sarif::render(
+                    &result,
+                    request.scope,
+                    commit,
+                    &physical_cwd,
+                    repo_root.as_deref()
+                )?
             );
         }
     }
     Ok(u8::from(
-        result.violations.iter().any(|item| scope.fails(item)),
+        result
+            .violations
+            .iter()
+            .any(|item| request.scope.fails(item)),
     ))
 }
 
@@ -417,20 +466,28 @@ fn init() -> Result<u8> {
     Ok(0)
 }
 
-fn doctor(coverage: bool) -> Result<u8> {
+fn doctor(coverage: bool, palette: style::Palette) -> Result<u8> {
     let cwd = env::current_dir()?;
     let resolved = load_config(&cwd, None)?;
-    println!("pickcheck {}", env!("CARGO_PKG_VERSION"));
-    println!("config chain:");
+    println!(
+        "{}",
+        palette.marble(&format!("pickcheck {}", env!("CARGO_PKG_VERSION")))
+    );
+    println!("{}", palette.muted("config chain:"));
     for path in resolved.chain {
         println!("  {}", path.display());
     }
     println!(
-        "effective config: {}",
+        "{} {}",
+        palette.muted("effective config:"),
         serde_json::to_string(&resolved.config)?
     );
-    println!("state directory: {}", hooks::state_dir()?.display());
-    println!("update: {}", update::doctor_line());
+    println!(
+        "{} {}",
+        palette.muted("state directory:"),
+        hooks::state_dir()?.display()
+    );
+    println!("{} {}", palette.muted("update:"), update::doctor_line());
     for grammar in grammar_inventory() {
         println!(
             "{}: {} {}",
@@ -438,7 +495,7 @@ fn doctor(coverage: bool) -> Result<u8> {
         );
     }
     if coverage {
-        println!("coverage candidates:");
+        println!("{}", palette.muted("coverage candidates:"));
         for (language, kinds) in coverage_unknowns() {
             println!(
                 "  {language}: {}",

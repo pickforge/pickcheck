@@ -13,7 +13,7 @@ use pickcheck_core::{
 };
 use serde::Serialize;
 
-use crate::Format;
+use crate::{Format, style::Palette};
 
 /// A unit with its effective limits.
 struct Explained {
@@ -26,6 +26,8 @@ pub(crate) fn run(
     function: Option<&str>,
     format: Format,
     config: Option<&Path>,
+    stdout_palette: Palette,
+    stderr_palette: Palette,
 ) -> Result<u8> {
     let cwd = env::current_dir().context("cannot determine current directory")?;
     let (path, line) = parse_target(target, &cwd)?;
@@ -56,14 +58,20 @@ pub(crate) fn run(
     units.sort_by_key(|unit| unit.trace.metrics.span.0);
     let selected = select(&units, &traced, line, function, &path)?;
     if let Some(note) = left_out_note(&traced, &path) {
-        eprintln!("{note}");
+        eprintln!("{}", stderr_palette.muted(&note));
     }
     if selected.is_empty() && format == Format::Text {
-        eprintln!("no unit in {} exceeds the cognitive limit", path.display());
+        eprintln!(
+            "{}",
+            stderr_palette.muted(&format!(
+                "no unit in {} exceeds the cognitive limit",
+                path.display()
+            ))
+        );
         return Ok(0);
     }
     match format {
-        Format::Text => print!("{}", text(&path, &selected)),
+        Format::Text => print!("{}", text(&path, &selected, stdout_palette)),
         Format::Json => println!("{}", json(&path, &selected)?),
     }
     Ok(0)
@@ -192,12 +200,14 @@ fn over_limit(unit: &Explained) -> bool {
         .is_some_and(|limit| unit.trace.metrics.cognitive > limit)
 }
 
-fn text(path: &Path, units: &[&Explained]) -> String {
+fn text(path: &Path, units: &[&Explained], palette: Palette) -> String {
     let blocks = units.iter().map(|unit| {
         let metrics = &unit.trace.metrics;
         let verdict = match unit.limits.cognitive {
-            Some(limit) if metrics.cognitive > limit => format!(" > {limit}"),
-            Some(limit) => format!(" <= {limit}"),
+            Some(limit) if metrics.cognitive > limit => {
+                format!(" {}", palette.ember(&format!("> {limit}")))
+            }
+            Some(limit) => format!(" {}", palette.muted(&format!("<= {limit}"))),
             None => String::new(),
         };
         let mut lines = vec![format!(
@@ -207,14 +217,14 @@ fn text(path: &Path, units: &[&Explained]) -> String {
             metrics.function,
             metrics.cognitive
         )];
-        lines.extend(increment_rows(&unit.trace.increments));
+        lines.extend(increment_rows(&unit.trace.increments, palette));
         lines.join("\n") + "\n"
     });
     blocks.collect::<Vec<_>>().join("\n")
 }
 
 /// Aligned rows: line, `+add`, construct, and nesting when it applies.
-fn increment_rows(increments: &[Increment]) -> Vec<String> {
+fn increment_rows(increments: &[Increment], palette: Palette) -> Vec<String> {
     let width = |values: Vec<usize>| values.into_iter().max().unwrap_or(0);
     let line_width = width(
         increments
@@ -232,16 +242,16 @@ fn increment_rows(increments: &[Increment]) -> Vec<String> {
     increments
         .iter()
         .map(|item| {
-            let nesting = item
-                .nesting
-                .map_or_else(String::new, |level| format!("nesting {level}"));
-            let row = format!(
-                "  {:>line_width$}  {:<add_width$}  {:<construct_width$}  {nesting}",
+            let prefix = format!(
+                "  {:>line_width$}  {:<add_width$}  {:<construct_width$}",
                 item.line,
                 format!("+{}", item.add),
                 item.construct
             );
-            row.trim_end().to_owned()
+            match item.nesting {
+                Some(level) => format!("{prefix}  {}", palette.muted(&format!("nesting {level}"))),
+                None => prefix.trim_end().to_owned(),
+            }
         })
         .collect()
 }
