@@ -230,6 +230,15 @@ fn a_sequence_sits_at_its_operator() {
             (4, 7, "sequence and"),
         ]
     );
+    let php = "<?php\nfunction f($a, $b, $c) {\n    return ($a ??\n        $b) &&\n        $c || false;\n}\n";
+    assert_eq!(
+        positions(Language::Php, php),
+        [
+            (3, 16, "sequence ??"),
+            (4, 13, "sequence &&"),
+            (5, 12, "sequence ||"),
+        ]
+    );
 }
 
 #[test]
@@ -255,6 +264,8 @@ fn a_logical_assignment_sits_at_its_operator() {
         positions(Language::Ruby, ruby),
         [(2, 5, "sequence ||="), (4, 5, "sequence &&=")]
     );
+    let php = "<?php\nfunction f(&$a, $b) {\n    $a\n        ??= $b;\n}\n";
+    assert_eq!(positions(Language::Php, php), [(4, 9, "sequence ??=")]);
 }
 
 #[test]
@@ -308,5 +319,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Ruby, ruby),
         [(2, 3, "if"), (4, 3, "else if"), (6, 3, "else")]
+    );
+    let php = "<?php\nfunction f($a, $b) {\n    if ($a) {\n        return 1;\n    } elseif ($b) {\n        return 2;\n    } else {\n        return 3;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Php, php),
+        [(3, 5, "if"), (5, 7, "else if"), (7, 7, "else")]
     );
 }

@@ -388,6 +388,16 @@ Ruby:
 | else if / else | `elsif` / `else` in `alternative` of `if` or `unless` |
 | sequence | `binary` with `&&`, `\|\|`, `and`, or `or`; `operator_assignment` with `&&=` or `\|\|=` |
 
+PHP:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `foreach_statement` (`for`), `while_statement`, `do_statement` (`do`), `switch_statement` (`switch`), `match_expression` (`match`), `catch_clause`, `conditional_expression` (`ternary`) |
+| header | `condition` of `if_statement`, `while_statement`, `do_statement`, `switch_statement`, `match_expression`, `conditional_expression`; `initialize`, `condition`, and `update` of `for_statement`; non-`body` children of `foreach_statement` |
+| else if / else | `else_if_clause` or `else_clause` containing an `if_statement` / any other `else_clause` in `alternative` of `if_statement` |
+| flat | `goto_statement` (`goto`) |
+| sequence | `binary_expression` with `&&`, `\|\|`, `and`, `or`, or `??`; `augmented_assignment_expression` with `??=` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -484,7 +494,8 @@ Java methods/constructors/compact constructors/static initializers/lambdas,
 C# methods/constructors/destructors/operators/local functions/accessors/expression-bodied properties and indexers/lambdas/anonymous methods,
 C function definitions,
 C++ functions/methods/constructors/destructors/operators/lambdas,
-Ruby methods/singleton methods/lambdas.
+Ruby methods/singleton methods/lambdas,
+PHP functions/methods/property hooks/anonymous functions/arrow functions.
 
 Names:
 
@@ -493,7 +504,7 @@ Names:
   Python class, Rust `impl` target, Go receiver, Kotlin class/object/companion object,
   Swift class/struct/enum/actor/extension/protocol, Java class/interface/enum/record/annotation type,
   C# class/struct/interface/record/enum, C++ class/struct (out-of-line C++ definitions keep `Class::name`),
-  or Ruby class/module
+  Ruby class/module, or PHP class/interface/trait/enum
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -523,6 +534,7 @@ are included in the parent's `lines`.
 | C | `.c` | tree-sitter-c |
 | C++ | `.cc .cpp .cxx .h .hh .hpp .hxx` | tree-sitter-cpp |
 | Ruby | `.rb` | tree-sitter-ruby |
+| PHP | `.php` | tree-sitter-php |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -712,6 +724,20 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   single-expression `parenthesized_statements` preserve boolean chains, and
   `if`/`unless`/`case`/`case_match`/ternary expressions break outer `bool_ops`
   chains.
+- PHP: measures `function_definition`, concrete `method_declaration` and
+  `property_hook`, `anonymous_function`, and `arrow_function` units; abstract
+  and interface declarations without a body are skipped. Constructor property
+  promotion parameters and variadic parameters each count as 1 parameter, and
+  default parameter values are excluded from the body walk. Both `elseif`
+  (`else_if_clause`) and two-word `else if` share the `if_statement` depth and
+  score flat `+1 else if`. Case-insensitive `and`/`or` keywords are classified
+  by their grammar operator token kinds alongside `&&`, `||`, `??`, and `??=`.
+  `switch_statement` counts each `case_statement` (`default_statement` adds 0);
+  `match_expression` breaks outer `bool_ops` chains and counts each
+  `match_conditional_expression` (`match_default_expression` adds 0). `&&`, `||`,
+  `and`, `or`, `??`, and `??=` count as boolean operators; nullsafe `?->`,
+  `finally_clause`, and unlabeled `break`/`continue` add 0; `goto_statement` adds
+  flat 1 to `cognitive`.
 
 ## CLI
 
@@ -890,9 +916,9 @@ DETAILS pickcheck check --changed --verbose <file>
   `--fail-on`, only violations whose status is in the fail set count (see
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
-  line, or that has a known source-code extension with no grammar (`.php .scala
-  .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or that cannot be decoded as
-  UTF-8, or that has a unit the scan left out. Non-source files found while walking a directory
+  line, or that has a known source-code extension with no grammar (`.scala .lua
+  .zig .m .mm .ex .exs .hs .clj .pl .r`), or that cannot be decoded as UTF-8,
+  or that has a unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
   be read never aborts the scan.
 - A unit is left out when its syntax subtree is more than 3,000 levels high
@@ -1822,7 +1848,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, C#, C, C++, Ruby, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, C#, C, C++, Ruby, PHP, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A
