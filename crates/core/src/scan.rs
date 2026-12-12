@@ -173,16 +173,18 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
         .filter(|configs| !configs.is_working_snapshot())
     {
         result.notes.push(format!(
-            ".pickcheck.json changed in this diff; the config comes from {}",
+            "{} changed in this diff; the config comes from {}",
+            configs.changed_config_name(),
             configs.commit()
         ));
-    } else if options.changed.is_some_and(config_changed) {
-        result.notes.push(CONFIG_CHANGED_NOTE.to_owned());
+    } else if let Some(name) = options.changed.and_then(changed_config_name) {
+        result.notes.push(format!("{name} changed in this diff"));
     }
     let mut work = Vec::new();
     for file in files {
         prepare_file(&file, &match_base, options, &mut configs, &mut result, &mut work)?;
     }
+    result.notes.extend(configs.dual_config_notes());
     let parts = if let Some(changed) = options.changed.filter(|changed| changed.base.is_some()) {
         scan_compared(&work, changed)?
     } else {
@@ -255,21 +257,34 @@ fn scan_anchor(root: &Path) -> &Path {
 pub(crate) fn nearest_project_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|directory| directory.join(".pickcheck.json").is_file())
+        .find(|directory| crate::config::repo_config_in_dir(directory).is_some())
         .map(Path::to_path_buf)
 }
 
-/// Whether the diff adds, edits, deletes, or renames a `.pickcheck.json`.
+/// Returns the repo config filename (`.talanton.json` preferred over
+/// `.pickcheck.json`) if the diff adds, edits, deletes, or renames one.
+pub fn changed_config_name(changed: &ChangedFiles) -> Option<&'static str> {
+    if changed.fallback {
+        return None;
+    }
+    let mut saw_legacy = false;
+    for path in changed.touched.iter().chain(&changed.untracked) {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if name == crate::config::REPO_CONFIG {
+            return Some(crate::config::REPO_CONFIG);
+        }
+        if name == crate::config::LEGACY_REPO_CONFIG {
+            saw_legacy = true;
+        }
+    }
+    saw_legacy.then_some(crate::config::LEGACY_REPO_CONFIG)
+}
+
+/// Whether the diff adds, edits, deletes, or renames a `.talanton.json` or `.pickcheck.json`.
 pub fn config_changed(changed: &ChangedFiles) -> bool {
-    !changed.fallback
-        && changed
-            .touched
-            .iter()
-            .chain(&changed.untracked)
-            .any(|path| {
-                path.file_name()
-                    .is_some_and(|name| name == ".pickcheck.json")
-            })
+    changed_config_name(changed).is_some()
 }
 
 fn collect_changed_files(

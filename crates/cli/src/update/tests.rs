@@ -380,7 +380,7 @@ fn doctor_reports_the_saved_state() {
     assert_eq!(status(&context, true, &state), "not checked yet");
     assert_eq!(
         status(&context, false, &state),
-        "check is off (PICKCHECK_NO_UPDATE_CHECK or CI)"
+        "check is off (TALANTON_NO_UPDATE_CHECK or CI)"
     );
     state.checked_at = 5;
     assert_eq!(

@@ -31,7 +31,14 @@ const MAX_DIFF_LINES: usize = 200;
 const CHILD_TEST: &str = "corpus_measure_child";
 
 /// Set only in the child process: the directory with the isolated config.
-const CHILD_VARIABLE: &str = "PICKCHECK_CORPUS_ISOLATION";
+const CHILD_VARIABLE: &str = "TALANTON_CORPUS_ISOLATION";
+const LEGACY_CHILD_VARIABLE: &str = "PICKCHECK_CORPUS_ISOLATION";
+
+fn corpus_env(primary: &str, legacy: &str) -> Option<std::ffi::OsString> {
+    env::var_os(primary)
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os(legacy))
+}
 
 /// Variables that make Git use another repository, index, object store,
 /// namespace or config. `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` go too.
@@ -195,13 +202,13 @@ fn corpus_matches_snapshot() {
 #[test]
 #[ignore = "internal: run by corpus_matches_snapshot in a child process"]
 fn corpus_measure_child() {
-    let Some(isolation) = env::var_os(CHILD_VARIABLE) else {
+    let Some(isolation) = corpus_env(CHILD_VARIABLE, LEGACY_CHILD_VARIABLE) else {
         return;
     };
     let config = PathBuf::from(isolation).join("empty.json");
     let corpus = workspace_path(
-        env::var_os("PICKCHECK_CORPUS_DIR")
-            .expect("set PICKCHECK_CORPUS_DIR to a directory filled by scripts/fetch-corpus.sh"),
+        corpus_env("TALANTON_CORPUS_DIR", "PICKCHECK_CORPUS_DIR")
+            .expect("set TALANTON_CORPUS_DIR (or PICKCHECK_CORPUS_DIR) to a directory filled by scripts/fetch-corpus.sh"),
     );
     let root = workspace().join("tests/corpus");
     let manifest: Manifest =
@@ -228,13 +235,15 @@ fn corpus_measure_child() {
             .collect(),
     };
     check_complete(&snapshot);
-    if let Some(path) = env::var_os("PICKCHECK_CORPUS_LISTING") {
+    if let Some(path) = corpus_env("TALANTON_CORPUS_LISTING", "PICKCHECK_CORPUS_LISTING") {
         listing.sort();
         fs::write(workspace_path(path), listing.concat()).unwrap();
     }
     let actual = serde_json::to_value(&snapshot).unwrap();
     let path = root.join("snapshot.json");
-    if env::var_os("PICKCHECK_CORPUS_UPDATE").is_some_and(|value| value == "1") {
+    if corpus_env("TALANTON_CORPUS_UPDATE", "PICKCHECK_CORPUS_UPDATE")
+        .is_some_and(|value| value == "1")
+    {
         fs::write(&path, canonical(&snapshot)).unwrap();
         return;
     }

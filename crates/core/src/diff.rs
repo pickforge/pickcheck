@@ -26,7 +26,7 @@ const REMOVED_GIT_ENV: &[&str] = &[
 ];
 
 /// The pathspec that matches every repository config.
-const REPO_CONFIGS: &str = ":(glob)**/.pickcheck.json";
+const REPO_CONFIG_GLOBS: [&str; 2] = [":(glob)**/.talanton.json", ":(glob)**/.pickcheck.json"];
 
 /// Repository roots already located, by the directory asked for. The root
 /// of a directory does not change while the process runs.
@@ -186,15 +186,15 @@ pub struct DiffStatus {
 pub enum Pathspec<'a> {
     /// One path relative to the repository root, matched literally.
     File(&'a Path),
-    /// Every `.pickcheck.json` in the tree.
+    /// Every `.talanton.json` and `.pickcheck.json` in the tree.
     RepoConfigs,
 }
 
 impl Pathspec<'_> {
-    fn arg(self) -> String {
+    fn args(self) -> Vec<String> {
         match self {
-            Self::File(path) => format!(":(literal){}", slash_path(path)),
-            Self::RepoConfigs => REPO_CONFIGS.to_owned(),
+            Self::File(path) => vec![format!(":(literal){}", slash_path(path))],
+            Self::RepoConfigs => REPO_CONFIG_GLOBS.into_iter().map(str::to_owned).collect(),
         }
     }
 }
@@ -731,7 +731,7 @@ fn git_diff(
         ])
         .args(format)
         .args([from, "--"])
-        .args(paths.iter().map(|path| path.arg()))
+        .args(paths.iter().flat_map(|path| path.args()))
         .output()
         .context("failed to execute git diff")?;
     if !output.status.success() {

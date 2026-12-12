@@ -29,7 +29,8 @@ const DOWNLOAD_URL: &str = "https://github.com/pickforge/pickcheck/releases/down
 /// The release workflow signs `update.json` with the matching secret key.
 const PUBLIC_KEY: &str = "RWRnkKBrTv0B72xZ3csjZm6Lay5p+GIJInAMGP5zE4U51qZ6e2yJBEfT";
 
-pub const NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
+pub const NO_CHECK_VAR: &str = "TALANTON_NO_UPDATE_CHECK";
+pub const LEGACY_NO_CHECK_VAR: &str = "PICKCHECK_NO_UPDATE_CHECK";
 const STATE_FILE: &str = "update-check.json";
 /// Held while one process installs an update. The file is next to the binary,
 /// so the lock covers every user and every state directory.
@@ -69,7 +70,8 @@ impl Context<'static> {
             fetch: &net::fetch,
             key: PUBLIC_KEY,
             current: current_version(),
-            release: option_env!("PICKCHECK_RELEASE") == Some("1"),
+            release: option_env!("TALANTON_RELEASE") == Some("1")
+                || option_env!("PICKCHECK_RELEASE") == Some("1"),
             target: env!("PICKCHECK_TARGET"),
             manifest_timeout,
         }
@@ -208,9 +210,15 @@ fn now() -> u64 {
 /// release at most once in 24 hours and tells the user at most once in 24
 /// hours, on stderr. `show` is false when stderr must stay quiet. Every
 /// failure is silent: an update notice never changes a command's result.
+fn opt_out_env() -> Option<std::ffi::OsString> {
+    env::var_os(NO_CHECK_VAR)
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os(LEGACY_NO_CHECK_VAR))
+}
+
 pub fn after_command(show: bool) {
     let context = Context::real(NOTICE_TIMEOUT);
-    if !checks_enabled(&context, env::var_os("CI"), env::var_os(NO_CHECK_VAR)) {
+    if !checks_enabled(&context, env::var_os("CI"), opt_out_env()) {
         return;
     }
     let Ok(path) = state_path() else { return };
@@ -307,7 +315,7 @@ fn daily_notice(context: &Context<'_>, path: &Path, now: u64, show: bool) -> Opt
 /// The update line of `pickcheck doctor`. It reads the saved state only.
 pub fn doctor_line() -> String {
     let context = Context::real(NOTICE_TIMEOUT);
-    let enabled = checks_enabled(&context, env::var_os("CI"), env::var_os(NO_CHECK_VAR));
+    let enabled = checks_enabled(&context, env::var_os("CI"), opt_out_env());
     let state = state_path()
         .map(|path| State::load(&path))
         .unwrap_or_default();

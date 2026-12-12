@@ -15,8 +15,8 @@ pub use baseline::{MetricValues, Pairing, Status, pair_units};
 pub use budget::{BudgetOptions, BudgetReport, BudgetSize, BudgetStatus, measure_budget};
 pub use cognitive::Increment;
 pub use config::{
-    CommitConfigs, Config, ConfigResolution, HookConfig, Limits, TestBudget, load_config,
-    load_config_at,
+    CommitConfigs, Config, ConfigResolution, HookConfig, LEGACY_REPO_CONFIG, Limits, REPO_CONFIG,
+    TestBudget, is_repo_config_name, load_config, load_config_at, repo_config_in_dir,
 };
 pub use diff::{
     BaseBlob, BaseReads, ChangedFiles, DiffStatus, LineRange, Pathspec, Repository, base_blob,
@@ -32,5 +32,5 @@ pub use language::{
 pub use metric::Metric;
 pub use scan::{
     Baseline, CONFIG_CHANGED_NOTE, FileLimits, ScanOptions, ScanResult, Unverified, Violation,
-    config_changed, resolve_path, scan, serialize_slash_path, slash_path_lossy,
+    changed_config_name, config_changed, resolve_path, scan, serialize_slash_path, slash_path_lossy,
 };

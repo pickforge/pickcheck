@@ -1568,8 +1568,10 @@ takes its name, or a copy of it, can pair with its base unit and be
 
 ### `init`
 
-Writes `.pickcheck.json` in the current directory containing the effective
-defaults, for repo-level overrides. Refuses to overwrite an existing file (exit 2).
+Writes `.talanton.json` in the current directory containing the effective
+defaults, for repo-level overrides. Refuses to overwrite an existing
+`.talanton.json` (exit 2). When a legacy `.pickcheck.json` already exists in the
+same directory, `init` leaves it untouched and writes a `note:` line to stderr.
 
 ### `doctor`
 
@@ -1668,7 +1670,7 @@ counts as a lookup and as the notice of that day. There is no lookup and no
 line:
 
 - in `hook` commands, which stay offline;
-- when `CI` or `PICKCHECK_NO_UPDATE_CHECK` is set to any value that is not
+- when `CI`, `TALANTON_NO_UPDATE_CHECK`, or `PICKCHECK_NO_UPDATE_CHECK` is set to any value that is not
   empty, which includes `0` and `false`;
 - in a binary built from source;
 - when the state directory cannot be written.
@@ -1686,10 +1688,10 @@ got no answer, the state is `the last check got no answer`.
 Resolution, later wins, shallow merge per top-level key:
 
 1. built-in defaults (`config.default.json`, embedded)
-2. user: `$XDG_CONFIG_HOME/pickcheck/config.json` (default `~/.config/pickcheck/config.json`)
-3. repo: nearest `.pickcheck.json` walking up from the checked file's
+2. user: `$XDG_CONFIG_HOME/talanton/config.json` (default `~/.config/talanton/config.json`), falling back read-only to `$XDG_CONFIG_HOME/pickcheck/config.json` when the new file does not exist
+3. repo: nearest `.talanton.json` (or legacy `.pickcheck.json` read-only fallback) walking up from the checked file's
    directory — always per file, also under `--changed`, so nested packages can
-   carry their own limits
+   carry their own limits. When both `.talanton.json` and `.pickcheck.json` exist in the same directory, `.talanton.json` wins and the scan emits a `note:` line.
 4. `--config <path>` replaces step 3
 
 ```json
@@ -1722,8 +1724,8 @@ the layers below, and `tests.budget` itself is replaced as a whole.
 `hook.fail_on` accepts a non-empty list of `new`, `worsened`, `unmatched`,
 `improved`, and `unchanged` (see Hook sessions).
 A repo config is trusted like any repo file. Under `--changed`, when the diff
-adds, modifies, or deletes a `.pickcheck.json`, or renames a file from or to
-that name, the report starts with `note: .pickcheck.json changed in this diff`
+adds, modifies, or deletes a `.talanton.json` or `.pickcheck.json`, or renames a file from or to
+either name, the report starts with `note: <file> changed in this diff`
 so a reviewer sees it. The note reads paths from `git diff --name-status -z`
 over the same range, which lists deletions, pure renames, and empty files that
 have no hunks, and never quotes a path.
@@ -1737,8 +1739,12 @@ override of `null` turns it off for that language only.
 
 ## State
 
-Loop-guard counters live in `~/.pickforge/pickcheck/` (override with
-`PICKCHECK_HOME`), per the Pickforge local-storage policy. Hook session state
+Loop-guard counters live in `~/.pickforge/talanton/` (override with
+`TALANTON_HOME`, falling back to `PICKCHECK_HOME`), per the Pickforge
+local-storage policy. Existing user data is never moved, migrated, or deleted
+silently: when neither environment variable is set, if `~/.pickforge/talanton/`
+does not yet exist and `~/.pickforge/pickcheck/` already exists, the binary
+keeps using `~/.pickforge/pickcheck/`. Hook session state
 lives in its `sessions` directory (see Hook sessions). The time and the result
 of the last update lookup live in its `update-check.json`, next to the lock
 file `update-check.lock`. Nothing is ever
