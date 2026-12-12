@@ -13,7 +13,7 @@ use crate::{
         TreeFile, files_at, gitlinks, has_head, merge_base, physical, repository_root, tree_files,
     },
     load_config,
-    scan::{collect_files, nearest_project_root, relative, resolve_path},
+    scan::{collect_files, nearest_project_root, relative, resolve_path, run_parallel},
 };
 
 /// Line and file counts of one revision of a scope.
@@ -201,13 +201,16 @@ fn working_size(
         return Ok(size);
     }
     let roots = [scope.to_path_buf()];
-    for file in collect_files(&roots, &classifier.match_base, &classifier.ignore, submodules)? {
-        let Some(test) = classifier.classify(&file.path) else {
-            continue;
-        };
-        let bytes =
-            fs::read(&file.path).with_context(|| format!("cannot read {}", file.path.display()))?;
-        size.add(test, counted_lines(&bytes));
+    let work: Vec<(PathBuf, bool)> =
+        collect_files(&roots, &classifier.match_base, &classifier.ignore, submodules)?
+            .into_iter()
+            .filter_map(|file| classifier.classify(&file.path).map(|test| (file.path, test)))
+            .collect();
+    for (test, lines) in run_parallel(&work, None, |(path, test)| {
+        let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        Ok((*test, counted_lines(&bytes)))
+    })? {
+        size.add(test, lines);
     }
     Ok(size)
 }

@@ -381,7 +381,7 @@ pub const MAX_SYNTAX_DEPTH: usize = 3_000;
 /// the other languages, and a Svelte template expression adds its own parse at
 /// most once on top, so 64 MiB leaves a wide margin. Only the pages actually
 /// used are committed.
-const MEASUREMENT_STACK: usize = 64 << 20;
+pub(crate) const MEASUREMENT_STACK: usize = 64 << 20;
 
 /// Why `parse_source` left some units of a file out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
