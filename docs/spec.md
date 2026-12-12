@@ -1133,13 +1133,17 @@ type-changed, is in the set, also when the hunks show no change in it. A
 file that the diff renames stays in the
 set when the session recorded its old path. A commit that a merge, a pull, or
 a rebase brings in therefore counts only where it touches a recorded file.
-`Stop` and an edit event that names no file check the whole set.
+`Stop` and an edit event that names no file check the whole set; `Stop`'s hunk
+diff scopes itself to the recorded changed files (and their rename sources)
+when their count and total pathspec length stay within the caps below, and
+otherwise covers the whole tree.
 `PostToolUse` checks the edited file in the set, and its diff from the base
 covers only that file, its rename source, and the repository configs. Git
-finds a rename only between two paths of one diff, so the post-edit names
-diff from the base lists the edited file, every recorded file that no longer
-exists, and every `.pickcheck.json`. Past 100 such recorded files it covers the
-whole tree. An edit of a file outside the repository around `cwd` checks the
+finds a rename only between two paths of one diff, so when the base differs
+from `HEAD`, the post-edit names diff from the base lists the edited file,
+every recorded file that no longer exists, and every `.pickcheck.json`. Past
+100 such recorded files, or past 16 KiB of pathspec arguments, it stops looking
+and covers the whole tree. An edit of a file outside the repository around `cwd` checks the
 whole file, exactly as without a session, because that file has no base. A
 file that the names diff lists with a post-image and that is a symbolic
 link on disk, a pure rename included, is checked whole with no base, as an
