@@ -22,6 +22,7 @@ pub enum Language {
     Shell = 8,
     Kotlin = 9,
     Swift = 10,
+    Java = 11,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1210,6 +1211,7 @@ fn fixed_unit_name(kind: &str) -> Option<&'static str> {
     match kind {
         "secondary_constructor" => Some("constructor"),
         "anonymous_initializer" => Some("init"),
+        "static_initializer" => Some("static"),
         "deinit_declaration" => Some("deinit"),
         "subscript_declaration" => Some("subscript"),
         "getter" | "computed_getter" => Some("get"),
@@ -1416,6 +1418,12 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     if let Some(direct_kind) = def.direct_param_kind {
         return swift_parameter_count(node, direct_kind);
     }
+    if matches!(
+        node.kind(),
+        "static_initializer" | "compact_constructor_declaration"
+    ) {
+        return 0;
+    }
     let params = node
         .child_by_field_name("parameters")
         .or_else(|| named_child_of_kinds(node, def.param_list_kinds))
@@ -1426,13 +1434,17 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
                 && named_child_of_kinds(node, &["parameter_with_optional_type"]).is_some());
         return usize::from(single);
     };
+    if params.kind() == "identifier" {
+        return 1;
+    }
     let mut cursor = params.walk();
     let children: Vec<_> = params.named_children(&mut cursor).collect();
     if !def.param_item_kinds.is_empty() {
         return children
             .iter()
             .filter(|child| {
-                def.param_item_kinds.contains(&child.kind()) && !receiver_parameter(**child, source)
+                def.param_item_kinds.contains(&child.kind())
+                    && !receiver_parameter(**child, language, source)
             })
             .count();
     }
@@ -1445,7 +1457,7 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     }
     children
         .iter()
-        .filter(|child| !receiver_parameter(**child, source))
+        .filter(|child| !receiver_parameter(**child, language, source))
         .count()
 }
 
@@ -1486,7 +1498,10 @@ fn multi_name_parameter_count(node: Node<'_>, kinds: &[&str]) -> usize {
         .max(1)
 }
 
-fn receiver_parameter(node: Node<'_>, source: &str) -> bool {
+fn receiver_parameter(node: Node<'_>, language: Language, source: &str) -> bool {
+    if language == Language::Java {
+        return node.kind() == "receiver_parameter";
+    }
     let text = node_text(node, source).trim();
     matches!(node.kind(), "self_parameter")
         || matches!(text, "self" | "&self" | "&mut self" | "this")
@@ -2146,6 +2161,7 @@ mod tests {
                 "shell",
                 "kotlin",
                 "swift",
+                "java",
                 "svelte",
             ]
         );
@@ -2705,6 +2721,78 @@ func closures() {
                 ("branchBreak", 6, 5, 1, 6, 2),
                 ("closures", 2, 1, 0, 0, 1),
                 ("handler", 1, 0, 0, 1, 0),
+                ("empty", 1, 0, 0, 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn java_lambdas_records_switches_and_receivers() {
+        let source = r#"
+interface Greeter {
+    void abstractMethod(int a);
+    default int greet(int x) {
+        return x > 0 ? x : 0;
+    }
+}
+record Point(int x, int y) {
+    Point {
+        record Local(int a, int b, int c, int d, int e, int f, int g) {}
+        if (x < 0) {
+            throw new IllegalArgumentException();
+        }
+    }
+}
+class Box {
+    static {
+        record Local(int a, int b, int c, int d, int e, int f, int g) {}
+        if (true) {
+            System.out.println("init");
+        }
+    }
+    int withReceiver(Box this, int a, /* comment */ int... rest) {
+        return a + rest.length;
+    }
+    boolean branchBreak(boolean a, boolean b, int mode, boolean c, boolean d) {
+        return (a && b) && switch (mode) {
+            case 1 -> c && d;
+            default -> false;
+        };
+    }
+    void lambdas() {
+        java.util.function.IntUnaryOperator single = x -> x > 0 ? x : 0;
+        java.util.function.IntBinaryOperator pair = (x, /* note */ y) -> x + y;
+        SevenFn selfNamed = (self, b, c, d, e, f, g) -> self;
+        Runnable empty = () -> {};
+    }
+}
+"#;
+        let units = parse_source(Language::Java, source).unwrap().functions;
+        let summary: Vec<_> = units
+            .iter()
+            .map(|u| {
+                (
+                    u.function.as_str(),
+                    u.complexity,
+                    u.cognitive,
+                    u.depth,
+                    u.params,
+                    u.bool_ops,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Greeter.greet", 2, 1, 0, 1, 0),
+                ("Point.Point", 2, 1, 1, 0, 0),
+                ("Box.static", 2, 1, 1, 0, 0),
+                ("Box.withReceiver", 1, 0, 0, 2, 0),
+                ("Box.branchBreak", 5, 3, 1, 5, 2),
+                ("Box.lambdas", 1, 0, 0, 0, 0),
+                ("single", 2, 1, 0, 1, 0),
+                ("pair", 1, 0, 0, 2, 0),
+                ("selfNamed", 1, 0, 0, 7, 0),
                 ("empty", 1, 0, 0, 0, 0),
             ]
         );

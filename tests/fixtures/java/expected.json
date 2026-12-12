@@ -1,0 +1,485 @@
+{
+  "reference": {
+    "tool": "hand-derived",
+    "version": "fixture comments",
+    "functions": [
+      {
+        "function": "JavaFixture.trivial",
+        "line": 10,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; no decisions",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "JavaFixture.atLimit",
+        "line": 15,
+        "complexity": 15,
+        "hand_derived": true,
+        "derivation": "base 1 + 14 top-level if statements",
+        "cognitive_derivation": "14 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "JavaFixture.overComplexity",
+        "line": 35,
+        "complexity": 16,
+        "hand_derived": true,
+        "derivation": "base 1 + 15 top-level if statements",
+        "cognitive_derivation": "15 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "JavaFixture.overDepth",
+        "line": 57,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + if + enhanced for + while + inner if + catch",
+        "cognitive_derivation": "if +1; for +2; while +3; try leaves nesting at 3; inner if +4; catch +4"
+      },
+      {
+        "function": "JavaFixture.overLines",
+        "line": 76,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; straight-line code",
+        "cognitive_derivation": "straight-line code, no flow breaks"
+      },
+      {
+        "function": "JavaFixture.overParams",
+        "line": 180,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; explicit receiver parameter excluded, varargs counts as 1",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "JavaFixture.nested",
+        "line": 185,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; nested lambdas measured separately",
+        "cognitive_derivation": "nested lambdas do not contribute to enclosing method"
+      },
+      {
+        "function": "handler",
+        "line": 186,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      },
+      {
+        "function": "combine",
+        "line": 187,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; two inferred parameters",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "<anonymous>",
+        "line": 188,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; single-identifier anonymous lambda",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "JavaFixture.decisions",
+        "line": 195,
+        "complexity": 13,
+        "hand_derived": true,
+        "derivation": "base 1 + if + && + else if + for + enhanced for + while + do + 2 switch cases + catch + ternary + ||",
+        "cognitive_derivation": "if +1, && +1, else if +1, for +1, enhanced for +1, while +1, do +1, switch +1, catch +1, nested ternary +2, || +1"
+      },
+      {
+        "function": "JavaFixture.elseIfChain",
+        "line": 236,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + if + 3 else if",
+        "cognitive_derivation": "if +1; 3 else if (+1 each); else +1"
+      },
+      {
+        "function": "JavaFixture.flatDispatch",
+        "line": 251,
+        "complexity": 7,
+        "hand_derived": true,
+        "derivation": "base 1 + 6 non-default switch cases (default adds 0)",
+        "cognitive_derivation": "single switch at nesting 0 (+1)"
+      },
+      {
+        "function": "JavaFixture.mixedBooleanSequence",
+        "line": 264,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + && + || + &&",
+        "cognitive_derivation": "three operator-kind runs: && (+1), || (+1), && (+1)"
+      },
+      {
+        "function": "JavaFixture.overBoolOps",
+        "line": 269,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + 4 && operators",
+        "cognitive_derivation": "single homogeneous && sequence (+1)"
+      },
+      {
+        "function": "JavaFixture.labeledJump",
+        "line": 275,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + 2 for loops + if",
+        "cognitive_derivation": "outer for +1; inner for +2; if +3; labeled break +1; labeled continue +1"
+      },
+      {
+        "function": "JavaFixture.nestedThreeDeep",
+        "line": 291,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + 3 nested ifs",
+        "cognitive_derivation": "if +1 (nesting 0); if +2 (nesting 1); if +3 (nesting 2)"
+      },
+      {
+        "function": "JavaFixture.stringOperators",
+        "line": 303,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; operators in comments and string literals add 0",
+        "cognitive_derivation": "no flow breaks outside strings and comments"
+      },
+      {
+        "function": "JavaFixture.negativeUnlabeledAndFinally",
+        "line": 309,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + for + 2 ifs (assert, unlabeled break/continue, try, finally add 0)",
+        "cognitive_derivation": "for +1; two nested ifs (+2 each); unlabeled break/continue, assert, and finally add 0"
+      },
+      {
+        "function": "JavaFixture.switchBreaksBoolChain",
+        "line": 329,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + 2 outer && + 1 switch case + 1 inner &&",
+        "cognitive_derivation": "outer && sequence +1; switch +1; inner && sequence +1"
+      },
+      {
+        "function": "JavaFixture.static",
+        "line": 336,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if inside static initializer",
+        "cognitive_derivation": "if +1 at nesting 0"
+      },
+      {
+        "function": "JavaFixture.JavaFixture",
+        "line": 342,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; delegating constructor",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "JavaFixture.JavaFixture",
+        "line": 346,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if in constructor",
+        "cognitive_derivation": "if +1 at nesting 0"
+      },
+      {
+        "function": "JavaContract.defaultMethod",
+        "line": 356,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary (abstract interface method skipped)",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      },
+      {
+        "function": "JavaPoint.JavaPoint",
+        "line": 362,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + if + || in record compact constructor",
+        "cognitive_derivation": "if +1 at nesting 0; || sequence +1"
+      }
+    ]
+  },
+  "functions": [
+    {
+      "function": "JavaFixture.trivial",
+      "line": 10,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.atLimit",
+      "line": 15,
+      "complexity": 15,
+      "cognitive": 14,
+      "depth": 1,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.overComplexity",
+      "line": 35,
+      "complexity": 16,
+      "cognitive": 15,
+      "depth": 1,
+      "lines": 19,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.overDepth",
+      "line": 57,
+      "complexity": 6,
+      "cognitive": 14,
+      "depth": 5,
+      "lines": 17,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.overLines",
+      "line": 76,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 102,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.overParams",
+      "line": 180,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 7,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.nested",
+      "line": 185,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 6,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "handler",
+      "line": 186,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "combine",
+      "line": 187,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "<anonymous>",
+      "line": 188,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.decisions",
+      "line": 195,
+      "complexity": 13,
+      "cognitive": 12,
+      "depth": 1,
+      "lines": 39,
+      "params": 5,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.elseIfChain",
+      "line": 236,
+      "complexity": 5,
+      "cognitive": 5,
+      "depth": 1,
+      "lines": 13,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.flatDispatch",
+      "line": 251,
+      "complexity": 7,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 11,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.mixedBooleanSequence",
+      "line": 264,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 4,
+      "bool_ops": 3,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.overBoolOps",
+      "line": 269,
+      "complexity": 5,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 5,
+      "bool_ops": 4,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.labeledJump",
+      "line": 275,
+      "complexity": 4,
+      "cognitive": 8,
+      "depth": 3,
+      "lines": 13,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.nestedThreeDeep",
+      "line": 291,
+      "complexity": 4,
+      "cognitive": 6,
+      "depth": 3,
+      "lines": 10,
+      "params": 3,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.stringOperators",
+      "line": 303,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.negativeUnlabeledAndFinally",
+      "line": 309,
+      "complexity": 4,
+      "cognitive": 5,
+      "depth": 2,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.switchBreaksBoolChain",
+      "line": 329,
+      "complexity": 5,
+      "cognitive": 3,
+      "depth": 1,
+      "lines": 6,
+      "params": 5,
+      "bool_ops": 2,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.static",
+      "line": 336,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.JavaFixture",
+      "line": 342,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaFixture.JavaFixture",
+      "line": 346,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaContract.defaultMethod",
+      "line": 356,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "JavaPoint.JavaPoint",
+      "line": 362,
+      "complexity": 3,
+      "cognitive": 2,
+      "depth": 1,
+      "lines": 5,
+      "params": 0,
+      "bool_ops": 1,
+      "widget_depth": 0
+    }
+  ]
+}
