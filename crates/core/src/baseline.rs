@@ -123,9 +123,15 @@ pub enum UnitChange {
     /// No hunk changes a line of the unit. `base_line` is the line of the
     /// base file that the hunks before the unit give its first line.
     Untouched { base_line: usize },
-    /// The unit lies wholly in lines that one hunk adds while it removes
-    /// none, so the unit is no edit of a base unit.
+    /// The unit lies wholly in lines that one hunk adds while no base unit
+    /// starts or ends in the lines that the hunk removes, so the unit is no
+    /// edit of a base unit.
     Added,
+    /// No hunk touches the unit, yet the diff has hunks and no base unit
+    /// starts at its base line (for example, comment marks around it were
+    /// removed). It is new code: it neither claims a base unit by text nor
+    /// pairs by position.
+    NewCode,
 }
 
 /// What the hunks of a diff say about the units of a file and of its base.
@@ -133,8 +139,8 @@ pub enum UnitChange {
 pub struct Hunks<'a> {
     /// One item for each unit of the file.
     pub changes: &'a [UnitChange],
-    /// For each base unit, whether one hunk removes all its lines and adds
-    /// no line.
+    /// For each base unit, whether one hunk removes all its lines while no
+    /// current unit starts or ends in the lines that the hunk adds.
     pub removed: &'a [bool],
 }
 
@@ -164,12 +170,12 @@ pub fn pair_units_by_text(current: Text<'_>, base: Text<'_>, hunks: Hunks<'_>) -
     let changes = hunks.changes;
     let change = |index: usize| changes.get(index).copied().unwrap_or(UnitChange::Touched);
     let claiming = |(index, unit)| match change(index) {
-        UnitChange::Touched => None,
+        UnitChange::Touched | UnitChange::NewCode => None,
         UnitChange::Untouched { .. } | UnitChange::Added => unit_text(current.source, unit),
     };
     let base_line = |index| match change(index) {
         UnitChange::Untouched { base_line } => Some(base_line),
-        UnitChange::Touched | UnitChange::Added => None,
+        UnitChange::Touched | UnitChange::Added | UnitChange::NewCode => None,
     };
     let units = &current.parsed.functions;
     let texts = Texts {
@@ -181,6 +187,9 @@ pub fn pair_units_by_text(current: Text<'_>, base: Text<'_>, hunks: Hunks<'_>) -
         base_lines: (0..units.len()).map(base_line).collect(),
         added: (0..units.len())
             .map(|index| change(index) == UnitChange::Added)
+            .collect(),
+        unplaced: (0..units.len())
+            .map(|index| matches!(change(index), UnitChange::Added | UnitChange::NewCode))
             .collect(),
     };
     pair_with_texts(current.parsed, base.parsed, &texts)
@@ -198,6 +207,9 @@ struct Texts<'a> {
     base_lines: Vec<Option<usize>>,
     /// Whether each current unit is `UnitChange::Added`.
     added: Vec<bool>,
+    /// Whether each current unit is `UnitChange::Added` or
+    /// `UnitChange::NewCode` and therefore does not pair by position.
+    unplaced: Vec<bool>,
 }
 
 impl Texts<'_> {
@@ -213,6 +225,10 @@ impl Texts<'_> {
 
     fn added(&self, index: usize) -> bool {
         self.added.get(index) == Some(&true)
+    }
+
+    fn unplaced(&self, index: usize) -> bool {
+        self.unplaced.get(index) == Some(&true)
     }
 
     fn removed(&self, base_index: usize) -> bool {
@@ -308,7 +324,7 @@ fn pair_named(current: &[Key<'_>], base: &[Key<'_>], texts: &Texts<'_>, pairs: &
     for (name, members) in &names {
         let base_members = base_of(name);
         let (added, placed): (Vec<_>, Vec<_>) =
-            (members.iter().copied()).partition(|&index| texts.added(index));
+            (members.iter().copied()).partition(|&index| texts.unplaced(index));
         let (removed, kept): (Vec<_>, Vec<_>) =
             (base_members.iter().copied()).partition(|&base_index| texts.removed(base_index));
         // A unit that stays is the edit of a base unit that stays, and an
@@ -366,7 +382,7 @@ fn pair_by_position(
     pairs: &mut Pairs,
 ) {
     let placed = (members.iter().copied())
-        .filter(|&index| !texts.added(index))
+        .filter(|&index| !texts.unplaced(index))
         .collect::<Vec<_>>();
     let kept = (base_members.iter().copied())
         .filter(|&base_index| !texts.removed(base_index))
@@ -1108,6 +1124,36 @@ mod tests {
         assert_eq!(
             pair_owners(&current, &base, &[Touched, Added, UNTOUCHED]),
             [Paired(0), New, Paired(1)]
+        );
+    }
+
+    #[test]
+    fn new_code_closure_neither_claims_by_text_nor_pairs_by_position() {
+        use Pairing::{New, Paired};
+        use UnitChange::{NewCode, Touched};
+        // Moving comment marks from one closure to another: the uncommented
+        // closure has no base unit at its base line, so it is `New` whether
+        // its text differs from or matches the commented-out closure.
+        let base = [("f", &["(old) => b"][..])];
+        let diff_text = [("f", &["(fresh) => a"][..])];
+        assert_eq!(
+            pair_owners(&diff_text, &base, &[Touched, NewCode]),
+            [Paired(0), New]
+        );
+        let same_text = [("f", &["(old) => b"][..])];
+        assert_eq!(
+            pair_owners(&same_text, &base, &[Touched, NewCode]),
+            [Paired(0), New]
+        );
+        // Even if the base closure was removed by a hunk, `NewCode` was not
+        // moved there by a hunk and still does not claim it.
+        let removed = Hunks {
+            changes: &[Touched, NewCode],
+            removed: &[false, true],
+        };
+        assert_eq!(
+            pair_owners_with(&same_text, &base, removed),
+            [Paired(0), New]
         );
     }
 

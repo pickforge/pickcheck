@@ -1596,14 +1596,14 @@ fn an_added_closure_blocks_also_when_another_closure_is_removed() {
             file(&[flush.clone(), on("close", "b + 1")]),
             0,
         ),
-        // A closure moves with its text into a line that the session
-        // replaces. The hunk also removes a line, so the closure is no
-        // added unit and is unmatched.
+        // A closure moves with its text into a line that replaces a plain
+        // statement (`open`). No base unit starts or ends in the removed line,
+        // so the closure is an added unit and pairs by text with its moved base.
         (
             "into",
             file(&[on("data", "a"), flush.clone(), open]),
             file(&[flush, on("data", "a")]),
-            1,
+            0,
         ),
     ];
     for (session, base, current, violations) in cases {
@@ -2400,4 +2400,176 @@ fn text(bytes: &[u8]) -> String {
 /// A `/`-separated relative path as the platform reports it.
 fn native(path: &str) -> String {
     path.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
+#[test]
+fn moved_closure_pairs_by_text_when_hunks_only_replace_plain_statements() {
+    let legacy = closure(7);
+    let base = format!(
+        "function owner(items) {{\n\
+         \x20 const before = 1;\n\
+         \x20 const a = 1;\n\
+         \x20 const b = 2;\n\
+         \x20 const c = 3;\n\
+         \x20 const run = {legacy};\n\
+         \x20 return run;\n\
+         }}\n"
+    );
+    let (dir, state) = repo(&[("a.js", &base)]);
+    let root = dir.path();
+    start(&state, root, "move-plain");
+
+    // Move `legacy` up to replace a plain statement (`const before = 1;`) and
+    // replace its old lines with a plain statement (`const replaced = 2;`):
+    // both hunks mix additions and removals, yet neither touches another unit's
+    // start or end line, so `legacy` pairs by text as unchanged and passes.
+    let moved = format!(
+        "function owner(items) {{\n\
+         \x20 const run = {legacy};\n\
+         \x20 const a = 1;\n\
+         \x20 const b = 2;\n\
+         \x20 const c = 3;\n\
+         \x20 const replaced = 2;\n\
+         \x20 return run;\n\
+         }}\n"
+    );
+    fs::write(root.join("a.js"), moved).unwrap();
+
+    let edit_output = edit(&state, root, "move-plain", "a.js");
+    assert!(
+        edit_output.stdout.is_empty(),
+        "edit blocked: {}",
+        text(&edit_output.stdout)
+    );
+    let stop_output = stop(&state, root, "move-plain");
+    assert!(
+        stop_output.stdout.is_empty(),
+        "stop blocked: {}",
+        text(&stop_output.stdout)
+    );
+}
+
+#[test]
+fn moving_comment_marks_from_one_closure_to_another_blocks_as_new() {
+    let legacy = closure(7);
+    let different = closure(7).replace("p0;", "p1;");
+    for (session, hidden) in [("comment-diff", &different), ("comment-same", &legacy)] {
+        let base = format!(
+            "function owner(items) {{\n\
+             \x20 /*\n\
+             \x20 const hidden = {hidden};\n\
+             \x20 */\n\
+             \x20 const active = {legacy};\n\
+             \x20 const keep = {legacy};\n\
+             \x20 return [active, keep];\n\
+             }}\n"
+        );
+        let (dir, state) = repo(&[("a.js", &base)]);
+        let root = dir.path();
+        start(&state, root, session);
+
+        // Uncomment `hidden` and comment out `active` without touching either
+        // closure's own lines; `keep` stays untouched at its base line.
+        let swapped = format!(
+            "function owner(items) {{\n\
+             \x20 const hidden = {hidden};\n\
+             \x20 /*\n\
+             \x20 const active = {legacy};\n\
+             \x20 */\n\
+             \x20 const keep = {legacy};\n\
+             \x20 return [hidden, keep];\n\
+             }}\n"
+        );
+        fs::write(root.join("a.js"), swapped).unwrap();
+
+        let reason = block_reason(&edit(&state, root, session, "a.js"));
+        assert!(
+            reason.contains("FAIL a.js  1 function, 1 violation"),
+            "{session}: {reason}"
+        );
+        let stop_reason = block_reason(&stop(&state, root, session));
+        assert!(
+            stop_reason.contains("FAIL a.js  1 function, 1 violation"),
+            "{session}: {stop_reason}"
+        );
+    }
+}
+
+#[test]
+fn removing_a_separate_move_prefix_line_before_a_rust_closure_keeps_its_base() {
+    let base = "\
+fn owner() -> i32 {
+    let f =
+        move
+        |a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32| {
+            a + b + c + d + e + f + g
+        };
+    f(1, 2, 3, 4, 5, 6, 7)
+}
+";
+    let without_move = "\
+fn owner() -> i32 {
+    let f =
+        |a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32| {
+            a + b + c + d + e + f + g
+        };
+    f(1, 2, 3, 4, 5, 6, 7)
+}
+";
+    let (dir, state) = repo(&[("lib.rs", base)]);
+    let root = dir.path();
+    start(&state, root, "rust-move-prefix");
+    fs::write(root.join("lib.rs"), without_move).unwrap();
+
+    let edit_output = edit(&state, root, "rust-move-prefix", "lib.rs");
+    assert!(
+        edit_output.stdout.is_empty(),
+        "edit blocked: {}",
+        text(&edit_output.stdout)
+    );
+    let stop_output = stop(&state, root, "rust-move-prefix");
+    assert!(
+        stop_output.stdout.is_empty(),
+        "stop blocked: {}",
+        text(&stop_output.stdout)
+    );
+}
+
+#[test]
+fn working_tree_encoding_mismatch_preserves_unchanged_anonymous_debt() {
+    let legacy = closure(7);
+    let base = format!(
+        "function owner() {{\n\
+         \x20 const note = 1;\n\
+         \x20 const run = {legacy};\n\
+         \x20 return [note, run];\n\
+         }}\n"
+    );
+    let (dir, state) = repo(&[("a.js", &base)]);
+    let root = dir.path();
+    start(&state, root, "encoding-unchanged-closure");
+
+    let mut updated = base.replace("const note = 1;", "const note = 2;");
+    if updated.len() % 2 == 1 {
+        updated.push('\n');
+    }
+    fs::write(root.join("a.js"), updated).unwrap();
+    fs::write(
+        root.join(".gitattributes"),
+        "*.js working-tree-encoding=UTF-16LE\n",
+    )
+    .unwrap();
+
+    let edit_output = edit(&state, root, "encoding-unchanged-closure", "a.js");
+    assert!(
+        edit_output.stdout.is_empty(),
+        "edit blocked: {}",
+        text(&edit_output.stdout)
+    );
+    let stop_output = stop(&state, root, "encoding-unchanged-closure");
+    assert!(
+        stop_output.stdout.is_empty(),
+        "stop blocked: {}",
+        text(&stop_output.stdout)
+    );
 }

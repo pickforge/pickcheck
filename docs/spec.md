@@ -1211,19 +1211,24 @@ text. The hunks before the unit give the line of the base file where its
 first line was. The unit takes the base unit that starts at that line and
 has its text, before any other unit pairs by name or position. So an old
 unit keeps its base when a change outside it renames it or its owner, also
-when a new unit takes the old name. A unit that finds no such base unit, as
-when Git hides a change from the hunks, looks among the base units of its
-name, or for an `<anonymous>` unit among the base `<anonymous>` units of
-its owner.
+when a new unit takes the old name. When the diff has hunks whose lines match the two revisions, a unit that no
+hunk touches, that has no base unit starting at its base line, and that is not
+the surviving tail of a base unit whose leading lines a hunk removed (for
+example, because comment marks around it moved) is new code: it neither claims
+a base unit by text nor pairs by position. When the diff has no matching hunks,
+as when Git hides or transforms a file's lines, a unit that finds no base unit
+at its line looks among the base units of its name, or for an `<anonymous>`
+unit among the base `<anonymous>` units of its owner.
 
-A unit that lies wholly in the lines of one hunk that removes no line is an
-added unit. A base unit is a removed unit when one hunk removes all its
-lines and adds no line. An added unit is no edit of a base unit that stays,
-and a removed unit is no base of a unit that stays. So a unit that no hunk
-touches never takes a removed unit by its text. An added unit takes by its
-text only a removed unit: then the unit moved with its text. After the
-units that no hunk touches, an added unit looks among the removed units of
-its name or owner.
+A unit that lies wholly in the added lines of one hunk is an added unit when
+no base unit starts or ends in the lines that the hunk removes. A base unit
+is a removed unit when one hunk removes all its lines and no current unit
+starts or ends in the lines that the hunk adds. An added unit is no edit of a
+base unit that stays, and a removed unit is no base of a unit that stays. So a
+unit that no hunk touches never takes a removed unit by its text. An added
+unit takes by its text only a removed unit: then the unit moved with its text.
+After the units that no hunk touches, an added unit looks among the removed
+units of its name or owner.
 
 The units that are left pair as under `--base`, with two limits. For units
 with a name, the units that stay pair first with the base units that stay,
@@ -1318,18 +1323,18 @@ under `--base`. Git decides which lines a hunk adds and removes. When a
 unit with the old text of an edited unit stays elsewhere in the file, Git
 can show the edited unit as added lines, and an edited `<anonymous>` unit is
 then `new`. A unit that moves with its text is `new` when the hunk that
-removes its old lines also adds lines, as when the session edits the unit
-beside those lines or puts another unit in their place. The `<anonymous>`
-units of that hunk can then be `unmatched`. An `<anonymous>` unit that moves
-into lines of a hunk that also removes lines does not take its base unit by
-its text. It pairs by position among the `<anonymous>` units of its owner
-that stay, also across other hunks, and it is `unmatched` when the counts of
-its owner differ. Units
-of one name pair by that name. So when the session removes or renames a
-unit, a unit that takes its name, or a copy of it, can pair with its base
-unit and be `unchanged`. A unit that becomes code when the session removes
-comment marks around it can pair by position with a unit of its owner that
-the session turns into a comment.
+removes its old lines also adds or edits another unit (a current unit starts
+or ends in the added lines), as when the session edits the unit beside those
+lines or puts another unit in their place; replacing the old lines with plain
+statements still pairs by text. The `<anonymous>` units of that hunk can then
+be `unmatched`. An `<anonymous>` unit that moves into lines of a hunk that
+also removes another unit's first or last line does not take its base unit by
+its text; replacing plain statements still pairs by text. It pairs by position
+among the `<anonymous>` units of its owner that stay, also across other hunks,
+and it is `unmatched` when the counts of its owner differ. Units of one name
+pair by that name. So when the session removes or renames a unit, a unit that
+takes its name, or a copy of it, can pair with its base unit and be
+`unchanged`.
 
 ### `init`
 
