@@ -109,6 +109,7 @@ fn delta(lines: Option<(u64, u64)>) -> String {
 #[derive(Serialize)]
 struct JsonBudget<'a> {
     version: &'static str,
+    #[serde(serialize_with = "pickcheck_core::serialize_slash_path")]
     scope: &'a Path,
     source_lines: u64,
     test_lines: u64,

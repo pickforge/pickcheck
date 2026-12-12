@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
@@ -14,7 +15,7 @@ use std::{
 use anyhow::{Context, Result};
 use globset::GlobSet;
 use ignore::{Match, gitignore::Gitignore};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::{
     BaseBlob, ChangedFiles, CommitConfigs, Config, FunctionMetrics, Language, Limits, LineRange,
@@ -37,6 +38,7 @@ const UNVERIFIED_SOURCE_EXTENSIONS: &[&str] = &[
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Violation {
+    #[serde(serialize_with = "serialize_slash_path")]
     pub file: PathBuf,
     pub line: usize,
     pub function: String,
@@ -60,8 +62,39 @@ pub struct Baseline {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Unverified {
+    #[serde(serialize_with = "serialize_slash_path")]
     pub file: PathBuf,
     pub reason: String,
+}
+
+/// Formats `path` with `/` separators for machine-readable output.
+///
+/// On Windows, `\` becomes `/`. On Unix, `\` is a valid filename byte and is
+/// left untouched.
+pub fn slash_path_lossy(path: &Path) -> String {
+    normalize_separators(&path.to_string_lossy(), std::path::MAIN_SEPARATOR).into_owned()
+}
+
+/// Serializes a path as a JSON string with `/` separators on every OS.
+pub fn serialize_slash_path<P, S>(path: P, serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    P: AsRef<Path>,
+    S: Serializer,
+{
+    let text = path
+        .as_ref()
+        .to_str()
+        .ok_or_else(|| serde::ser::Error::custom("path contains invalid UTF-8 characters"))?;
+    let normalized = normalize_separators(text, std::path::MAIN_SEPARATOR);
+    serializer.serialize_str(&normalized)
+}
+
+fn normalize_separators(text: &str, separator: char) -> Cow<'_, str> {
+    if separator != '/' && text.contains(separator) {
+        Cow::Owned(text.replace(separator, "/"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1146,5 +1179,22 @@ mod tests {
         add_violations(&test_file, &unit, &mut result);
         assert_eq!(result.violations.len(), 1);
         assert_eq!(result.violations[0].metric, "params");
+    }
+
+    #[test]
+    fn slash_path_normalizes_windows_separators_only() {
+        assert_eq!(normalize_separators(r"sub\nested\bad.js", '\\'), "sub/nested/bad.js");
+        assert_eq!(normalize_separators("sub/nested/bad.js", '\\'), "sub/nested/bad.js");
+        assert_eq!(normalize_separators(r"a\b.js", '/'), r"a\b.js");
+        assert_eq!(slash_path_lossy(Path::new("src/auth.ts")), "src/auth.ts");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let non_utf8 = Unverified {
+                file: PathBuf::from(OsStr::from_bytes(b"bad\xff.js")),
+                reason: "invalid UTF-8".to_owned(),
+            };
+            assert!(serde_json::to_string(&non_utf8).is_err());
+        }
     }
 }

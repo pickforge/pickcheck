@@ -617,7 +617,9 @@ DETAILS pickcheck check --changed --verbose <file>
 
   `--summary` and `--verbose` conflict with each other and with `--format json`.
 
-- Output `json`:
+- Output `json` (path fields such as `file` always use `/` separators on every
+  OS, relative to the same base as text output; text output keeps native path
+  separators):
 
 ```json
 {
@@ -845,11 +847,12 @@ followed by its operator (`sequence &&`, `sequence ||`, `sequence ??`,
 a Python `except`, is `catch`; every conditional expression is `ternary`; a
 Dart collection `if` / `for` is `if` / `for`.
 
-Output `json`; `metrics` and `limits` use the same shapes as `base_metrics`
-and `limits` under `--base`. Each increment adds `column`, the 1-based byte
-column where its node starts in the file, also in Svelte `<script>` blocks and
-template expressions. A sequence starts at its operator token, and an `else` or
-`else if` at its `else` keyword. `nesting` is `null` for flat increments:
+Output `json`; `file` uses `/` separators on every OS, and `metrics` and
+`limits` use the same shapes as `base_metrics` and `limits` under `--base`. Each
+increment adds `column`, the 1-based byte column where its node starts in the
+file, also in Svelte `<script>` blocks and template expressions. A sequence
+starts at its operator token, and an `else` or `else if` at its `else` keyword.
+`nesting` is `null` for flat increments:
 
 ```json
 {
@@ -968,8 +971,9 @@ base source 10 lines, tests 8 lines, ratio 0.800
 
 Without a ceiling the status line reads `PASS tests .  ratio 0.782, no max_ratio`.
 
-Output `json`; `scope` is relative to the cwd (`.` for the cwd itself),
-`ratio` is unrounded, and `base` is `null` without `--base`:
+Output `json`; `scope` is relative to the cwd (`.` for the cwd itself) and uses
+`/` separators on every OS, `ratio` is unrounded, and `base` is `null` without
+`--base`:
 
 ```json
 {

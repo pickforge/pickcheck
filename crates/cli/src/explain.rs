@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result};
 use pickcheck_core::{
     FileLimits, Increment, Language, LeftOutLines, Limits, MetricValues, SourceTrace, UnitTrace,
-    Unmeasured, trace_source,
+    Unmeasured, slash_path_lossy, trace_source,
 };
 use serde::Serialize;
 
@@ -267,7 +267,7 @@ struct JsonUnit<'a> {
 fn json(path: &Path, units: &[&Explained]) -> Result<String> {
     let report = JsonExplain {
         version: env!("CARGO_PKG_VERSION"),
-        file: path.display().to_string(),
+        file: slash_path_lossy(path),
         units: units
             .iter()
             .map(|unit| JsonUnit {
