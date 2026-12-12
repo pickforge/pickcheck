@@ -357,6 +357,26 @@ C#:
 | flat | `goto_statement` (`goto`) |
 | sequence | `binary_expression` with `&&`, `\|\|`, or `??`; `assignment_expression` with `??=` |
 
+C:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `while_statement`, `do_statement` (`do`), `switch_statement` (`switch`), `conditional_expression` (`ternary`) |
+| header | `condition` of `if_statement`, `while_statement`, `do_statement`, `switch_statement`, `conditional_expression`; `initializer`, `condition`, and `update` of `for_statement` |
+| else if / else | `if_statement` inside `else_clause` / any other `else_clause` |
+| flat | `goto_statement` (`goto`) |
+| sequence | `binary_expression` with `&&` or `\|\|` |
+
+C++:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `for_range_loop` (`for`), `while_statement`, `do_statement` (`do`), `switch_statement` (`switch`), `catch_clause`, `conditional_expression` (`ternary`) |
+| header | `condition` of `if_statement`, `while_statement`, `do_statement`, `switch_statement`, `conditional_expression`; `initializer`, `condition`, and `update` of `for_statement`; `initializer` and `right` of `for_range_loop` |
+| else if / else | `if_statement` inside `else_clause` / any other `else_clause` |
+| flat | `goto_statement` (`goto`) |
+| sequence | `binary_expression` with `&&`, `\|\|`, `and`, or `or` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -450,7 +470,9 @@ closures, Go `func` and function literals, Dart functions/methods/closures,
 Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas,
 Swift functions/methods/initializers/deinitializers/computed properties/accessors/observers/closures,
 Java methods/constructors/compact constructors/static initializers/lambdas,
-C# methods/constructors/destructors/operators/local functions/accessors/expression-bodied properties and indexers/lambdas/anonymous methods.
+C# methods/constructors/destructors/operators/local functions/accessors/expression-bodied properties and indexers/lambdas/anonymous methods,
+C function definitions,
+C++ functions/methods/constructors/destructors/operators/lambdas.
 
 Names:
 
@@ -458,7 +480,7 @@ Names:
   The type is the enclosing class, Dart mixin, extension, or extension type,
   Python class, Rust `impl` target, Go receiver, Kotlin class/object/companion object,
   Swift class/struct/enum/actor/extension/protocol, Java class/interface/enum/record/annotation type,
-  or C# class/struct/interface/record/enum
+  C# class/struct/interface/record/enum, or C++ class/struct (out-of-line C++ definitions keep `Class::name`)
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -485,6 +507,8 @@ are included in the parent's `lines`.
 | Swift | `.swift` | tree-sitter-swift |
 | Java | `.java` | tree-sitter-java |
 | C# | `.cs` | tree-sitter-c-sharp |
+| C | `.c` | tree-sitter-c |
+| C++ | `.cc .cpp .cxx .h .hh .hpp .hxx` | tree-sitter-cpp |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -646,6 +670,22 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   `??` and `??=` count as boolean operators, while null-conditional `?.` / `?[]`,
   `finally_clause`, and `using_statement` add 0; `goto_statement` adds flat 1 to
   `cognitive`.
+- C: measures `function_definition` units (skipping forward prototypes). A sole
+  unnamed `void` parameter (`int f(void)`) counts as 0 parameters; `void *p`
+  counts as 1. Pointer- and function-pointer-returning declarators resolve to
+  the function's own name and parameter list. `case_statement` counts for
+  `complexity` when its `value` field is present (`default:` adds 0),
+  preprocessor `#if`/`#elif` condition expressions are excluded while branch
+  bodies are measured, and `goto_statement` adds flat 1 to `cognitive`.
+- C++: parses `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, and `.hxx` (`.h`
+  headers use the C++ grammar so both C and C++ headers parse cleanly). Measures
+  concrete `function_definition` units (including constructor function-try-blocks,
+  skipping `= default` and `= delete`) and `lambda_expression` units. Default
+  parameter values and preprocessor `#if`/`#elif` condition expressions are
+  excluded from the body walk; a sole unnamed `void` parameter counts as 0. Both
+  `&&`/`||` and the ISO C++ alternative tokens `and`/`or` count as boolean
+  operators; `try_statement` opens `depth`, `catch_clause` adds complexity and
+  cognitive nesting, and `goto_statement` adds flat 1 to `cognitive`.
 
 ## CLI
 
@@ -802,9 +842,9 @@ DETAILS pickcheck check --changed --verbose <file>
   `--fail-on`, only violations whose status is in the fail set count (see
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
-  line, or that has a known source-code extension with no grammar (`.c .cc .cpp
-  .h .hpp .rb .php .scala .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or
-  that cannot be decoded as UTF-8, or that has a unit the scan left out. Non-source files found while walking a directory
+  line, or that has a known source-code extension with no grammar (`.rb .php
+  .scala .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or that cannot be decoded
+  as UTF-8, or that has a unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
   be read never aborts the scan.
 - A unit is left out when its syntax subtree is more than 3,000 levels high
@@ -1700,7 +1740,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, C#, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, C#, C, C++, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A

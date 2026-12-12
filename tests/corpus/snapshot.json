@@ -2314,6 +2314,77 @@
     "gallery": {
       "commit": "d12640d4b08ee6e706fd8c64a83fba0620c9aa8d",
       "languages": {
+        "cpp": {
+          "digest": "e24ceb717b2eb2aa",
+          "files": 16,
+          "functions": 41,
+          "histograms": {
+            "bool_ops": {
+              "0": 38,
+              "1": 3
+            },
+            "cognitive": {
+              "0": 24,
+              "1": 6,
+              "2": 4,
+              "3": 1,
+              "4": 3,
+              "5": 2,
+              "7": 1
+            },
+            "complexity": {
+              "1": 24,
+              "2": 6,
+              "3": 4,
+              "4": 4,
+              "5": 2,
+              "9": 1
+            },
+            "depth": {
+              "0": 24,
+              "1": 13,
+              "2": 4
+            },
+            "lines": {
+              "1": 3,
+              "2": 3,
+              "3": 7,
+              "4": 5,
+              "5": 4,
+              "6": 3,
+              "8": 1,
+              "10": 1,
+              "13": 5,
+              "16": 1,
+              "18": 1,
+              "19": 2,
+              "21": 1,
+              "22": 1,
+              "25": 1,
+              "34": 1,
+              "40": 1
+            },
+            "params": {
+              "0": 18,
+              "1": 13,
+              "2": 4,
+              "3": 2,
+              "4": 4
+            },
+            "widget_depth": {
+              "0": 41
+            }
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
+        },
         "dart": {
           "digest": "7191a854410f3b7f",
           "files": 191,
@@ -2645,7 +2716,7 @@
           }
         }
       },
-      "unverified": 16
+      "unverified": 0
     },
     "gin": {
       "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",

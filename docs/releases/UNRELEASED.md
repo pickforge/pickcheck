@@ -35,6 +35,13 @@
   `switch` statements and expressions (excluding `default` and unguarded `_`),
   `try`/`catch`, ternaries, `goto`, and `&&`/`||`/`??`/`??=` sequences, with
   `languages.csharp.limits` overrides (#55).
+- Added C (`.c`) and C++ (`.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`)
+  language support using `tree-sitter-c` 0.24.2 and `tree-sitter-cpp` 0.23.4,
+  covering functions, inline and out-of-line C++ methods/destructors/operators,
+  lambdas, `if`/`else if`/`else`, `for`/range-`for`/`while`/`do`, `switch`
+  `case` labels (excluding `default`), `try`/`catch`, ternaries, `goto`, and
+  `&&`/`||` (plus C++ `and`/`or`) sequences, with `languages.c.limits` and
+  `languages.cpp.limits` overrides (#55).
 
 ## Validation
 

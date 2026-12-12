@@ -917,7 +917,7 @@ mod tests {
         let path = dir.path().join("config.json");
         fs::write(
             &path,
-            r#"{"limits":{"bool_ops":2},"languages":{"dart":{"limits":{"widget_depth":5,"cognitive":9}},"shell":{"limits":{"cognitive":12}},"kotlin":{"limits":{"cognitive":11}},"swift":{"limits":{"cognitive":10}},"java":{"limits":{"cognitive":8}},"csharp":{"limits":{"cognitive":7}}}}"#,
+            r#"{"limits":{"bool_ops":2},"languages":{"dart":{"limits":{"widget_depth":5,"cognitive":9}},"shell":{"limits":{"cognitive":12}},"kotlin":{"limits":{"cognitive":11}},"swift":{"limits":{"cognitive":10}},"java":{"limits":{"cognitive":8}},"csharp":{"limits":{"cognitive":7}},"c":{"limits":{"cognitive":6}},"cpp":{"limits":{"cognitive":5}}}}"#,
         )
         .unwrap();
         let config = load_config(dir.path(), Some(&path)).unwrap().config;
@@ -931,6 +931,8 @@ mod tests {
             ("swift", 10),
             ("java", 8),
             ("csharp", 7),
+            ("c", 6),
+            ("cpp", 5),
         ] {
             let limits = config.limits_for(language);
             assert_eq!(limits.cognitive, Some(cognitive));

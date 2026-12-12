@@ -2,6 +2,8 @@
 //! `LanguageDef` data table read by the metric walkers in `language.rs` and
 //! `cognitive.rs`.
 
+mod c;
+mod cpp;
 mod csharp;
 mod dart;
 mod go;
@@ -214,7 +216,7 @@ impl LanguageDef {
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 13;
+pub(crate) const COUNT: usize = 15;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -230,6 +232,8 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &swift::DEF,
     &java::DEF,
     &csharp::DEF,
+    &c::DEF,
+    &cpp::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -273,7 +277,9 @@ mod tests {
                 | Language::Kotlin
                 | Language::Swift
                 | Language::Java
-                | Language::CSharp => true,
+                | Language::CSharp
+                | Language::C
+                | Language::Cpp => true,
             };
             assert!(matched);
             for ext in def.extensions {

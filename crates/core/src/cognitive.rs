@@ -11,7 +11,8 @@ use tree_sitter::Node;
 use crate::{
     language::{
         Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
-        is_grouping_parens, is_nested_function, node_text, parse_tree, visit_unit_parts,
+        is_grouping_parens, is_nested_function, node_text, parse_tree, skip_preproc_condition,
+        visit_unit_parts,
     },
     languages::{JumpLabel, LanguageDef, UnfieldedHeader},
 };
@@ -211,7 +212,10 @@ impl Walk<'_, '_> {
 
     fn visit_children(&mut self, node: Node<'_>, level: usize, sequence: Option<&'static str>) {
         let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
+        for (index, child) in node.children(&mut cursor).enumerate() {
+            if skip_preproc_condition(node, index, child) {
+                continue;
+            }
             self.visit(child, Some(node), level, sequence);
         }
     }

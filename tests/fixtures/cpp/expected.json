@@ -1,0 +1,390 @@
+{
+  "reference": {
+    "tool": "hand-derived",
+    "version": "fixture comments",
+    "functions": [
+      {
+        "function": "CppFixture.trivial",
+        "line": 12,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; defaulted and deleted constructors skipped",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "CppFixture.at_limit",
+        "line": 17,
+        "complexity": 15,
+        "hand_derived": true,
+        "derivation": "base 1 + 14 top-level if statements",
+        "cognitive_derivation": "14 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "CppFixture.over_complexity",
+        "line": 37,
+        "complexity": 16,
+        "hand_derived": true,
+        "derivation": "base 1 + 15 top-level if statements",
+        "cognitive_derivation": "15 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "CppFixture.over_depth",
+        "line": 59,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + if + range for + while + inner if + catch",
+        "cognitive_derivation": "if +1; for +2; while +3; try leaves nesting at 3; inner if +4; catch +4"
+      },
+      {
+        "function": "CppFixture.over_lines",
+        "line": 78,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; straight-line code",
+        "cognitive_derivation": "straight-line code, no flow breaks"
+      },
+      {
+        "function": "CppFixture.over_params",
+        "line": 182,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; default parameter expressions excluded from body",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "CppFixture.nested",
+        "line": 187,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; nested lambdas measured separately",
+        "cognitive_derivation": "nested lambdas do not contribute to enclosing method"
+      },
+      {
+        "function": "handler",
+        "line": 188,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in bound lambda",
+        "cognitive_derivation": "ternary +1 at nesting 0"
+      },
+      {
+        "function": "invoke",
+        "line": 189,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; generic bound lambda",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "<anonymous>",
+        "line": 190,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; anonymous callback lambda",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "CppFixture.~CppFixture",
+        "line": 195,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if in destructor",
+        "cognitive_derivation": "if +1 at nesting 0"
+      },
+      {
+        "function": "CppFixture::out_of_line",
+        "line": 204,
+        "complexity": 13,
+        "hand_derived": true,
+        "derivation": "base 1 + if + && + else if + for + range for + while + do + 2 switch cases + catch + ternary + ||",
+        "cognitive_derivation": "if +1, && +1, else if +1, for +1, range for +1, while +1, do +1, switch +1, catch +1, nested ternary +2, || +1"
+      },
+      {
+        "function": "else_if_chain",
+        "line": 243,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + if + 3 else if",
+        "cognitive_derivation": "if +1; 3 else if (+1 each); else +1"
+      },
+      {
+        "function": "flat_dispatch",
+        "line": 258,
+        "complexity": 7,
+        "hand_derived": true,
+        "derivation": "base 1 + 6 non-default switch cases (default adds 0)",
+        "cognitive_derivation": "single switch at nesting 0 (+1)"
+      },
+      {
+        "function": "mixed_boolean_sequence",
+        "line": 271,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + and + or + and",
+        "cognitive_derivation": "three operator-kind runs: and (+1), or (+1), and (+1)"
+      },
+      {
+        "function": "over_bool_ops",
+        "line": 276,
+        "complexity": 5,
+        "hand_derived": true,
+        "derivation": "base 1 + 4 && operators",
+        "cognitive_derivation": "single homogeneous && sequence (+1)"
+      },
+      {
+        "function": "goto_jump",
+        "line": 281,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + for + if (goto adds 0 to cyclomatic)",
+        "cognitive_derivation": "for +1; nested if +2; goto +1 flat"
+      },
+      {
+        "function": "nested_three_deep",
+        "line": 294,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + 3 nested ifs",
+        "cognitive_derivation": "if +1 (nesting 0); if +2 (nesting 1); if +3 (nesting 2)"
+      },
+      {
+        "function": "string_operators",
+        "line": 306,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; operators inside strings and comments add 0",
+        "cognitive_derivation": "no flow breaks outside strings and comments"
+      },
+      {
+        "function": "TryBox.TryBox",
+        "line": 313,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + if + catch in constructor function-try-block",
+        "cognitive_derivation": "try leaves nesting at 0; if +1; catch +1"
+      }
+    ]
+  },
+  "functions": [
+    {
+      "function": "CppFixture.trivial",
+      "line": 12,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.at_limit",
+      "line": 17,
+      "complexity": 15,
+      "cognitive": 14,
+      "depth": 1,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.over_complexity",
+      "line": 37,
+      "complexity": 16,
+      "cognitive": 15,
+      "depth": 1,
+      "lines": 19,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.over_depth",
+      "line": 59,
+      "complexity": 6,
+      "cognitive": 14,
+      "depth": 5,
+      "lines": 17,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.over_lines",
+      "line": 78,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 102,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.over_params",
+      "line": 182,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 7,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.nested",
+      "line": 187,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 5,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "handler",
+      "line": 188,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "invoke",
+      "line": 189,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "<anonymous>",
+      "line": 190,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 1,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture.~CppFixture",
+      "line": 195,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "CppFixture::out_of_line",
+      "line": 204,
+      "complexity": 13,
+      "cognitive": 12,
+      "depth": 1,
+      "lines": 37,
+      "params": 4,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "else_if_chain",
+      "line": 243,
+      "complexity": 5,
+      "cognitive": 5,
+      "depth": 1,
+      "lines": 13,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "flat_dispatch",
+      "line": 258,
+      "complexity": 7,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 11,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "mixed_boolean_sequence",
+      "line": 271,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 4,
+      "bool_ops": 3,
+      "widget_depth": 0
+    },
+    {
+      "function": "over_bool_ops",
+      "line": 276,
+      "complexity": 5,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 5,
+      "bool_ops": 4,
+      "widget_depth": 0
+    },
+    {
+      "function": "goto_jump",
+      "line": 281,
+      "complexity": 3,
+      "cognitive": 4,
+      "depth": 2,
+      "lines": 11,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "nested_three_deep",
+      "line": 294,
+      "complexity": 4,
+      "cognitive": 6,
+      "depth": 3,
+      "lines": 10,
+      "params": 3,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "string_operators",
+      "line": 306,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "TryBox.TryBox",
+      "line": 313,
+      "complexity": 3,
+      "cognitive": 2,
+      "depth": 2,
+      "lines": 6,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    }
+  ]
+}
