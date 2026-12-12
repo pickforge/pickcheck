@@ -19,6 +19,7 @@ pub enum Language {
     Rust = 5,
     Python = 6,
     Go = 7,
+    Shell = 8,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -430,8 +431,10 @@ fn collect_units_and_comments<'tree>(
                     ancestors.push(node);
                     return false;
                 }
-                if node.is_named() && is_function(language, node.kind()) {
-                    let name = function_name(node, &ancestors, language, source);
+                if let Some(name_node) =
+                    unit_name_node(language, node, ancestors.last().copied())
+                {
+                    let name = function_name(name_node, &ancestors, language, source);
                     open.push((units.len(), OpenUnit::new(node, depth)));
                     units.push(FunctionUnit {
                         node,
@@ -523,15 +526,16 @@ fn measure_function(
         depth: 0,
         bool_ops: 0,
     };
-    let body = node.child_by_field_name("body").unwrap_or(node);
-    measure_node(
-        body,
-        node.id(),
-        language,
-        source,
-        WalkContext::default(),
-        &mut score,
-    );
+    visit_unit_parts(node, language, |part| {
+        measure_node(
+            part,
+            node.id(),
+            language,
+            source,
+            WalkContext::default(),
+            &mut score,
+        );
+    });
     let start = node.start_position().row + 1;
     let end = node.end_position().row + 1;
     let widget_depth = measure_widget_depth(node, language, source);
@@ -578,7 +582,7 @@ fn measure_node(
     ctx: WalkContext,
     score: &mut Score,
 ) {
-    if node.id() != root_id && is_function(language, node.kind()) {
+    if node.id() != root_id && is_nested_function(language, node) {
         return;
     }
     let is_bool = is_boolean_operator(node, language, source);
@@ -613,7 +617,9 @@ fn measure_node(
             depth: next_depth,
             in_bool_chain: child_in_bool,
             is_else_if: child_is_if && (ctx.in_if_else_clause || if_alt == Some(child.id())),
-            in_if_else_clause: is_if && child.kind() == "else_clause",
+            in_if_else_clause: is_if
+                && child.kind() == "else_clause"
+                && !language.def().cognitive_then_if,
             is_dart_handler: is_dart_try
                 && child.kind() == "block"
                 && dart_try_body != Some(child.id()),
@@ -629,7 +635,7 @@ fn boolean_operators_in_chain(
     source: &str,
 ) -> usize {
     if node.id() != root_id
-        && (is_function(language, node.kind()) || is_conditional_expression(node.kind()))
+        && (is_nested_function(language, node) || is_conditional_expression(node.kind()))
     {
         return 0;
     }
@@ -823,6 +829,85 @@ pub(crate) fn is_function(language: Language, kind: &str) -> bool {
     language.def().function_kinds.contains(&kind)
 }
 
+/// A `redirected_statement` wrapping a Shell `function_definition`, so the
+/// wrapper owns the unit span (including attached heredocs and redirects).
+pub(crate) fn redirected_function<'tree>(
+    language: Language,
+    node: Node<'tree>,
+) -> Option<Node<'tree>> {
+    let wrapper = language.def().redirected_function_wrapper?;
+    if node.kind() != wrapper {
+        return None;
+    }
+    let body = node.child_by_field_name("body")?;
+    is_function(language, body.kind()).then_some(body)
+}
+
+pub(crate) fn is_nested_function(language: Language, node: Node<'_>) -> bool {
+    is_function(language, node.kind()) || redirected_function(language, node).is_some()
+}
+
+fn unit_name_node<'tree>(
+    language: Language,
+    node: Node<'tree>,
+    parent: Option<Node<'tree>>,
+) -> Option<Node<'tree>> {
+    if !node.is_named() {
+        return None;
+    }
+    if let Some(inner) = redirected_function(language, node) {
+        return Some(inner);
+    }
+    let wrapped = parent.and_then(|parent| redirected_function(language, parent)) == Some(node);
+    (is_function(language, node.kind()) && !wrapped).then_some(node)
+}
+
+/// Visits every measurable part of a function unit: its `body` field plus any
+/// attached Shell `redirect` children on the function or its enclosing wrapper.
+pub(crate) fn visit_unit_parts<'tree>(
+    node: Node<'tree>,
+    language: Language,
+    mut visit: impl FnMut(Node<'tree>),
+) {
+    if let Some(inner) = redirected_function(language, node) {
+        visit(inner.child_by_field_name("body").unwrap_or(inner));
+        visit_redirects(inner, &mut visit);
+        visit_redirects(node, &mut visit);
+        return;
+    }
+    visit(node.child_by_field_name("body").unwrap_or(node));
+    if language.def().redirected_function_wrapper.is_some() {
+        visit_redirects(node, &mut visit);
+    }
+}
+
+fn visit_redirects<'tree>(node: Node<'tree>, visit: &mut impl FnMut(Node<'tree>)) {
+    let mut cursor = node.walk();
+    for redirect in node.children_by_field_name("redirect", &mut cursor) {
+        if redirect.kind() == "heredoc_redirect" {
+            visit_heredoc_redirect(redirect, visit);
+        } else {
+            visit(redirect);
+        }
+    }
+}
+
+/// Only a heredoc's own body and attached `redirect` fields belong to the
+/// function; trailing continuations (`right` after `&&`/`||`, or `pipeline`)
+/// are separate statements outside the function.
+fn visit_heredoc_redirect<'tree>(node: Node<'tree>, visit: &mut impl FnMut(Node<'tree>)) {
+    let mut cursor = node.walk();
+    for (index, child) in node.children(&mut cursor).enumerate() {
+        if !child.is_named() {
+            continue;
+        }
+        let is_redirect = node.field_name_for_child(index as u32) == Some("redirect");
+        if child.kind() == "heredoc_body" || is_redirect {
+            visit(child);
+        }
+    }
+}
+
 /// Counts anonymous `token` children inside a chain node (such as Rust's
 /// `let_chain`, which holds its `&&` tokens directly rather than in binary
 /// expression nodes).
@@ -870,7 +955,9 @@ fn is_decision(node: Node<'_>, def: &LanguageDef, source: &str, dart_handler: bo
         return dart_handler;
     }
     if def.non_default_arm_kinds.contains(&kind) {
-        return !is_default_arm(node, source);
+        return !def
+            .default_arm_wildcard
+            .is_some_and(|wildcard| is_default_arm(node, wildcard, source));
     }
     if def.alternative_field_decisions.contains(&kind) {
         return node.child_by_field_name("alternative").is_some();
@@ -900,16 +987,24 @@ pub(crate) fn has_operator(node: Node<'_>, source: &str, wanted: &[&str]) -> boo
         .any(|child| wanted.contains(&node_text(child, source)))
 }
 
-fn is_default_arm(node: Node<'_>, source: &str) -> bool {
+fn is_default_arm(node: Node<'_>, wildcard_text: &str, source: &str) -> bool {
+    if node.kind() == "case_item" {
+        let mut cursor = node.walk();
+        let mut values = node.children_by_field_name("value", &mut cursor);
+        let Some(first) = values.next() else {
+            return false;
+        };
+        return values.next().is_none() && node_text(first, source).trim() == wildcard_text;
+    }
     let pattern = node.child_by_field_name("pattern").or_else(|| {
         let mut cursor = node.walk();
         node.named_children(&mut cursor).next()
     });
     pattern.is_some_and(|pattern| {
-        let wildcard = node_text(pattern, source).trim() == "_"
+        let wildcard = node_text(pattern, source).trim() == wildcard_text
             || pattern
                 .child_by_field_name("pattern")
-                .is_some_and(|inner| node_text(inner, source).trim() == "_");
+                .is_some_and(|inner| node_text(inner, source).trim() == wildcard_text);
         let mut cursor = node.walk();
         wildcard
             && !node
@@ -1758,6 +1853,7 @@ mod tests {
                 "rust",
                 "python",
                 "go",
+                "shell",
                 "svelte",
             ]
         );
@@ -2156,10 +2252,67 @@ class Screen {
         )
         .unwrap()
         .functions;
+        let shell = parse_source(
+            Language::Shell,
+            "choose() {\n  case \"$1\" in\n    *|foo) echo 1 ;;\n    \"*\") echo 2 ;;\n    '*') echo 3 ;;\n    \\*) echo 4 ;;\n    (*) echo 5 ;;\n  esac\n}\n",
+        )
+        .unwrap()
+        .functions;
         assert_eq!(dart[0].complexity, 2);
         assert_eq!(guarded_dart[0].complexity, 2);
         assert_eq!(named_dart[0].complexity, 2);
         assert_eq!(rust[0].complexity, 3);
         assert_eq!(svelte[0].complexity, 2);
+        // 4 non-default arms (*|foo, "*", '*', \*) + base 1 = 5; (*) is default.
+        assert_eq!(shell[0].complexity, 5);
+    }
+
+    #[test]
+    fn shell_function_redirects_and_heredocs_belong_to_their_unit() {
+        let cases = [
+            (
+                "f() { :; } > \"$(if true; then echo out; fi)\"\n",
+                vec![("f", 2, 1, 1, 1)],
+            ),
+            (
+                "f() { :; } > \"$(if a; then :; fi)\" 2> \"$(if b; then :; fi)\"\n",
+                vec![("f", 3, 2, 1, 1)],
+            ),
+            (
+                "f() { cat; } <<EOF\n$(if true; then echo out; fi)\nEOF\n",
+                vec![("f", 2, 1, 1, 3)],
+            ),
+            (
+                "f() { cat; } <<'EOF'\n$(if true; then echo out; fi)\nEOF\n",
+                vec![("f", 1, 0, 0, 3)],
+            ),
+            (
+                "outer() {\n  inner() { cat; } <<EOF\n$(if true; then echo hi; fi)\nEOF\n}\n",
+                vec![("outer", 1, 0, 0, 5), ("inner", 2, 1, 1, 4)],
+            ),
+            (
+                "f() { cat; } <<EOF && if true; then :; fi\nhello\nEOF\n",
+                vec![("f", 1, 0, 0, 3)],
+            ),
+            (
+                "f() { cat; } <<EOF | while read -r line; do :; done\nhello\nEOF\n",
+                vec![("f", 1, 0, 0, 3)],
+            ),
+            (
+                "f() { cat; } <<EOF > \"$(if a; then :; fi)\" && if b; then :; fi\n$(if c; then :; fi)\nEOF\n",
+                vec![("f", 3, 2, 1, 3)],
+            ),
+        ];
+        for (source, expected) in cases {
+            let units = parse_source(Language::Shell, source).unwrap().functions;
+            let actual: Vec<_> = units
+                .iter()
+                .map(|u| (u.function.as_str(), u.complexity, u.cognitive, u.depth, u.end_line))
+                .collect();
+            assert_eq!(actual, expected, "{source}");
+        }
+        let heredoc = "f() { cat; } <<EOF\n$(if true; then echo out; fi)\nEOF\n";
+        let unit = &parse_source(Language::Shell, heredoc).unwrap().functions[0];
+        assert!(heredoc[unit.span.0..unit.span.1].contains("EOF"));
     }
 }

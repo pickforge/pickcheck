@@ -27,6 +27,7 @@ pub(super) const DEF: LanguageDef = LanguageDef {
         "if_clause",
     ],
     non_default_arm_kinds: &["case_clause"],
+    default_arm_wildcard: Some("_"),
     decision_operator_nodes: &[("boolean_operator", &["and", "or"])],
     bool_op_operator_nodes: &[("boolean_operator", &["and", "or"])],
     depth_kinds: &[

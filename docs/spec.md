@@ -55,10 +55,10 @@ Each of the following adds 1:
 
 - `if`, `else if` / `elif` (a bare `else` adds 0)
 - every loop: `for`, `for-in/of`, `while`, `do-while`, Rust `loop` and `while let`, Python comprehension `for`
-- every non-default `case`/arm in `switch` / `match` / Go `select`; `default`, `_`, and bare `else` arms add 0
+- every non-default `case`/arm in `switch` / `match` / Go `select` / Shell `case`; `default`, `_`, `*`, and bare `else` arms add 0
 - every `catch` / `except` clause (a `finally` adds 0)
 - every conditional expression: ternary `a ? b : c`, Python `x if c else y`, comprehension `if` filter
-- every short-circuit boolean operator: `&&`, `||`, `??`, Python `and`/`or`, and the assignment forms `&&=`, `||=`, `??=`
+- every short-circuit boolean operator: `&&`, `||`, `??`, Python `and`/`or`, Shell `test` `-a`/`-o`, and the assignment forms `&&=`, `||=`, `??=`
 - Rust `if let`, `let … else` (counted as an `if`)
 
 Not counted: optional chaining `?.`, Rust `?`, null assertions, `finally`,
@@ -82,7 +82,7 @@ across the whole function, this metric does not.
 
 A *boolean chain root* is a short-circuit boolean operator node (the same
 operators the decision-point rules list: `&&`, `||`, `??`, Python `and`/`or`,
-and the assignment forms `&&=`, `||=`, `??=`) whose parent is not itself one of
+Shell `test` `-a`/`-o`, and the assignment forms `&&=`, `||=`, `??=`) whose parent is not itself one of
 those operators. For each chain root, count every short-circuit boolean operator
 in its subtree, not descending into nested function or closure bodies or into
 conditional expressions.
@@ -215,7 +215,7 @@ plain `else`: flat 1, with its statement at the chain's level + 1. An unbraced
 structural at the chain's level + 1, never an `else if`.
 
 Boolean sequences. The operators are the ones `bool_ops` counts: `&&`, `||`,
-`??`, Python `and` / `or`, and the assignment forms `&&=`, `||=`, `??=`. A
+`??`, Python `and` / `or`, Shell `test` `-a` / `-o`, and the assignment forms `&&=`, `||=`, `??=`. A
 binary short-circuit operator node adds 1 unless its nearest ancestor, looking
 through `parenthesized_expression` nodes only, is a binary short-circuit
 operator node with the same operator. A run of like operators therefore costs 1
@@ -307,6 +307,15 @@ Go:
 
 A tagless `switch` is still one structural increment, like any other.
 
+Shell:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `c_style_for_statement`, `while_statement`, `case_statement`, `ternary_expression` |
+| header | children before `then` of `if_statement` and `elif_clause`; `variable` and `value` of `for_statement`; `initializer`, `condition`, `update` of `c_style_for_statement`; `condition` of `while_statement`; `value` of `case_statement`; `condition` of `ternary_expression` |
+| else if / else | `elif_clause` / `else_clause` |
+| sequence | `list` with `&&`, `\|\|`; `binary_expression` with `&&`, `\|\|`, `-a`, `-o` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -396,7 +405,8 @@ considered and dropped: at 40 it would fail only two functions that pass
 
 Functions are: function declarations, methods, constructors, getters/setters,
 arrow functions, closures/lambdas, Python `def`/`async def`, Rust `fn` and
-closures, Go `func` and function literals, Dart functions/methods/closures.
+closures, Go `func` and function literals, Dart functions/methods/closures,
+Shell function definitions.
 
 Names:
 
@@ -424,6 +434,7 @@ are included in the parent's `lines`.
 | Rust | `.rs` | tree-sitter-rust |
 | Python | `.py .pyi` | tree-sitter-python |
 | Go | `.go` | tree-sitter-go |
+| Shell | `.sh .bash` | tree-sitter-bash |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -515,6 +526,24 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
 - JS/TS: matches ESLint `complexity` rule semantics (including `??` and logical
   assignment); `max-depth` semantics for depth; `max-lines-per-function` with
   `skipBlankLines` + `skipComments` for lines.
+- Shell: measures `function_definition` units (top-level script statements
+  outside a function are not units). Attached function redirects (both direct
+  `redirect` fields on `function_definition` and enclosing `redirected_statement`
+  wrappers for heredocs or multiple redirects) are measured with the function
+  and included in its span. Shell functions do not declare parameters in their
+  signature, so `params` is always `0`. `while_statement` covers `while` and
+  `until`; `for_statement` covers `for` and `select`; `c_style_for_statement`
+  covers `for ((...))`. Every `case_item` counts for `complexity` except a bare
+  `*` wildcard arm (multi-pattern arms like `*|foo)` and quoted `"*"` count).
+  Short-circuit operators cover command lists (`&&`, `||`) and test/arithmetic
+  `binary_expression` (`&&`, `||`, `-a`, `-o`); note that `tree-sitter-bash`
+  0.25.1 gives single `=` lower precedence than `&&`/`||`/`-a`/`-o` inside test
+  expressions. An `if` inside an `else` clause is a nested `if`, not an `elif`.
+  Known pinned-grammar limit: `tree-sitter-bash` 0.25.1 parses `{ ... }`,
+  `( ... )`, `(( ... ))`, `[ ... ]`, `[[ ... ]]`, and `if ... fi` as function
+  bodies; bare `for`, `while`, `until`, or `case` bodies without enclosing
+  `{ ... }` or `( ... )` do not produce a `function_definition` node and are
+  not measured.
 
 ## CLI
 
@@ -673,7 +702,7 @@ DETAILS pickcheck check --changed --verbose <file>
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
   line, or that has a known source-code extension with no grammar (`.kt .java
   .c .cc .cpp .h .hpp .cs .swift .rb .php .scala .lua .zig .m .mm .ex .exs .hs
-  .clj .sh .bash .pl .r`), or that cannot be decoded as UTF-8, or that has a
+  .clj .pl .r`), or that cannot be decoded as UTF-8, or that has a
   unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
   be read never aborts the scan.
@@ -874,8 +903,8 @@ Constructs are a fixed vocabulary chosen from node kinds (see Rule tables):
 `select`, `catch`, `ternary`, `let else`, `comprehension for`,
 `comprehension if`, `labeled break`, `labeled continue`, `goto`, `sequence`
 followed by its operator (`sequence &&`, `sequence ||`, `sequence ??`,
-`sequence and`, `sequence or`, `sequence &&=`, `sequence ||=`,
-`sequence ??=`), and for Svelte templates `{#if}`, `{:else if}`, `{:else}`,
+`sequence and`, `sequence or`, `sequence -a`, `sequence -o`, `sequence &&=`,
+`sequence ||=`, `sequence ??=`), and for Svelte templates `{#if}`, `{:else if}`, `{:else}`,
 `{#each}`, `{#await}`. Every catch handler, including a Dart `on T` block and
 a Python `except`, is `catch`; every conditional expression is `ternary`; a
 Dart collection `if` / `for` is `if` / `for`.
@@ -1541,7 +1570,7 @@ over the same range, which lists deletions, pure renames, and empty files that
 have no hunks, and never quotes a path.
 
 `languages.<name>.limits` overrides limits for one language (`javascript`,
-`typescript`, `svelte`, `dart`, `rust`, `python`, `go`). Unknown keys → exit 2
+`typescript`, `svelte`, `dart`, `rust`, `python`, `go`, `shell`). Unknown keys → exit 2
 with the key named. A value of the wrong type → exit 2 naming the key and the
 config file. Any limit, global or per language, accepts `null` to turn
 that check off; a later layer can turn it back on with a number, and a language
@@ -1570,7 +1599,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A

@@ -47,6 +47,7 @@ pub(super) const DEF: LanguageDef = LanguageDef {
         "if_null_expression",
     ],
     non_default_arm_kinds: &["switch_expression_case"],
+    default_arm_wildcard: Some("_"),
     try_handler_block: true,
     decision_operator_nodes: &[("assignment_expression", &["??="])],
     bool_op_kinds: &[

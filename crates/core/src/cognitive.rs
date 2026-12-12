@@ -11,7 +11,7 @@ use tree_sitter::Node;
 use crate::{
     language::{
         Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
-        node_text, parse_tree,
+        is_nested_function, node_text, parse_tree, visit_unit_parts,
     },
     languages::{JumpLabel, LanguageDef, UnfieldedHeader},
 };
@@ -78,6 +78,7 @@ const HEADER_FIELDS: &[&str] = &[
     "pattern",
     "alias",
     "parameter",
+    "variable",
 ];
 
 /// Each variant carries the construct label `explain` prints; a sequence
@@ -114,7 +115,9 @@ pub(crate) fn measure_function(
         trace,
         origin,
     };
-    walk.visit(node.child_by_field_name("body").unwrap_or(node), None, 0, None);
+    visit_unit_parts(node, language, |part| {
+        walk.visit(part, None, 0, None);
+    });
     walk.score
 }
 
@@ -149,7 +152,7 @@ impl Walk<'_, '_> {
         level: usize,
         sequence: Option<&'static str>,
     ) {
-        if node.id() != self.root_id && is_function(self.language, node.kind()) && !self.template {
+        if node.id() != self.root_id && is_nested_function(self.language, node) && !self.template {
             return;
         }
         if self.template && node.is_error() {
@@ -258,6 +261,9 @@ impl Walk<'_, '_> {
     /// its own `alternative`; elsewhere an alternative can span several
     /// children (a Dart cascade), which still form one `else`.
     fn visit_if(&mut self, node: Node<'_>, level: usize) {
+        if self.language.def().cognitive_then_if {
+            return self.visit_then_if(node, level);
+        }
         let mut else_charged = false;
         let mut cursor = node.walk();
         for (index, child) in node.children(&mut cursor).enumerate() {
@@ -274,6 +280,28 @@ impl Walk<'_, '_> {
                     self.visit_alternative(node, child, level);
                 }
                 _ => self.visit(child, Some(node), level, None),
+            }
+        }
+    }
+
+    fn visit_then_if(&mut self, node: Node<'_>, level: usize) {
+        let mut seen_then = false;
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if !child.is_named() {
+                seen_then |= child.kind() == "then";
+                continue;
+            }
+            match child.kind() {
+                "elif_clause" => {
+                    self.add(child, 1, "else if", None);
+                    self.visit_then_if(child, level);
+                }
+                "else_clause" => {
+                    self.add(child, 1, "else", None);
+                    self.visit_children(child, level + 1, None);
+                }
+                _ => self.visit(child, Some(node), level + usize::from(seen_then), None),
             }
         }
     }
@@ -420,10 +448,13 @@ fn first_code_child(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 fn sequence_operator(node: Node<'_>, source: &str, wanted: &[&'static str]) -> Option<Kind> {
-    let operator = node_text(node.child_by_field_name("operator")?, source);
+    let operator = node
+        .child_by_field_name("operator")
+        .or_else(|| anonymous_child(node, wanted))?;
+    let text = node_text(operator, source);
     wanted
         .iter()
-        .find(|item| **item == operator)
+        .find(|item| **item == text)
         .map(|item| Kind::Sequence(item))
 }
 
@@ -453,6 +484,8 @@ fn sequence_label(operator: &str) -> &'static str {
         "??" => "sequence ??",
         "and" => "sequence and",
         "or" => "sequence or",
+        "-a" => "sequence -a",
+        "-o" => "sequence -o",
         "&&=" => "sequence &&=",
         "||=" => "sequence ||=",
         "??=" => "sequence ??=",

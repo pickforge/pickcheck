@@ -33,7 +33,7 @@ pub const CONFIG_CHANGED_NOTE: &str = ".pickcheck.json changed in this diff";
 
 const UNVERIFIED_SOURCE_EXTENSIONS: &[&str] = &[
     "kt", "java", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "rb", "php", "scala", "lua", "zig",
-    "m", "mm", "ex", "exs", "hs", "clj", "sh", "bash", "pl", "r",
+    "m", "mm", "ex", "exs", "hs", "clj", "pl", "r",
 ];
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]

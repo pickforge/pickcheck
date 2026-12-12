@@ -7,6 +7,7 @@ mod go;
 mod javascript;
 mod python;
 mod rust;
+mod shell;
 mod svelte;
 mod tsx;
 mod typescript;
@@ -69,11 +70,17 @@ pub(crate) struct LanguageDef {
     pub(crate) multi_name_param_kinds: &'static [&'static str],
     pub(crate) decision_kinds: &'static [&'static str],
     /// Match/switch arm kinds that count as decisions unless they are a bare
-    /// `_` wildcard arm.
+    /// wildcard default arm.
     pub(crate) non_default_arm_kinds: &'static [&'static str],
+    /// Wildcard pattern text that marks a default arm in `non_default_arm_kinds`
+    /// (`"_"` for Rust/Dart/Python, `"*"` for Shell).
+    pub(crate) default_arm_wildcard: Option<&'static str>,
     /// Node kinds that count as a cyclomatic decision when their `alternative`
     /// field is present (Rust `let ... else`).
     pub(crate) alternative_field_decisions: &'static [&'static str],
+    /// Wrapper node kind whose `body` field holds a function with attached
+    /// redirects (Shell `redirected_statement` around `function_definition`).
+    pub(crate) redirected_function_wrapper: Option<&'static str>,
     /// Whether non-`body` `block` children of `try_statement` are catch
     /// handlers (Dart `on T {}`).
     pub(crate) try_handler_block: bool,
@@ -103,6 +110,10 @@ pub(crate) struct LanguageDef {
     pub(crate) cognitive_unfielded_headers: &'static [(&'static str, UnfieldedHeader)],
     /// Python lists each `elif`/`else` as its own `alternative` field on `if`.
     pub(crate) cognitive_multi_alternative_if: bool,
+    /// Shell `if_statement` and `elif_clause` separate condition and body with
+    /// an anonymous `"then"` token and hold unfielded `elif_clause`/`else_clause`
+    /// children.
+    pub(crate) cognitive_then_if: bool,
     /// Grammar node kinds classified by this language for `doctor --coverage`.
     pub(crate) coverage_classified: &'static [&'static str],
     /// Grammar node kinds explicitly ignored by `doctor --coverage`.
@@ -128,7 +139,9 @@ impl LanguageDef {
         multi_name_param_kinds: &[],
         decision_kinds: &[],
         non_default_arm_kinds: &[],
+        default_arm_wildcard: None,
         alternative_field_decisions: &[],
+        redirected_function_wrapper: None,
         try_handler_block: false,
         decision_operator_nodes: &[],
         bool_op_kinds: &[],
@@ -146,13 +159,14 @@ impl LanguageDef {
         cognitive_assignment_operators: &[],
         cognitive_unfielded_headers: &[],
         cognitive_multi_alternative_if: false,
+        cognitive_then_if: false,
         coverage_classified: &[],
         coverage_ignored: &[],
     };
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 8;
+pub(crate) const COUNT: usize = 9;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -163,6 +177,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &rust::DEF,
     &python::DEF,
     &go::DEF,
+    &shell::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -201,7 +216,8 @@ mod tests {
                 | Language::Dart
                 | Language::Rust
                 | Language::Python
-                | Language::Go => true,
+                | Language::Go
+                | Language::Shell => true,
             };
             assert!(matched);
             for ext in def.extensions {
