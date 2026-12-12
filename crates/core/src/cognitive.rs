@@ -69,6 +69,7 @@ impl Origin {
 const HEADER_FIELDS: &[&str] = &[
     "condition",
     "initializer",
+    "initialize",
     "init",
     "increment",
     "update",
@@ -284,7 +285,7 @@ impl Walk<'_, '_> {
                 continue;
             }
             match node.field_name_for_child(index as u32) {
-                Some("consequence") => self.visit(child, Some(node), level + 1, None),
+                Some("consequence" | "body") => self.visit(child, Some(node), level + 1, None),
                 Some("alternative") if else_charged => {
                     self.visit(child, Some(node), level + 1, None);
                 }
@@ -356,13 +357,9 @@ impl Walk<'_, '_> {
             anonymous_child(owner, &["else"]).unwrap_or(alternative)
         };
         match alternative.kind() {
-            "elif_clause" | "elsif" => {
+            "elif_clause" | "elsif" | "else_if_clause" => {
                 self.add(alternative, 1, "else if", None);
                 return self.visit_if(alternative, level);
-            }
-            "else_clause" if self.language.def().cognitive_multi_alternative_if => {
-                self.add(alternative, 1, "else", None);
-                return self.visit_children(alternative, level + 1, None);
             }
             _ => {}
         }
@@ -512,10 +509,11 @@ fn sequence_operator(node: Node<'_>, source: &str, wanted: &[&'static str]) -> O
     let operator = node
         .child_by_field_name("operator")
         .or_else(|| anonymous_child(node, wanted))?;
+    let kind = operator.kind();
     let text = node_text(operator, source);
     wanted
         .iter()
-        .find(|item| **item == text)
+        .find(|item| **item == kind || **item == text)
         .map(|item| Kind::Sequence(item))
 }
 

@@ -72,6 +72,12 @@ alongside signed self-update hardening and compatibility aliases for existing
   `for`/`while`/`until`, `case`/`when` and `case`/`in` pattern matching
   (excluding `else`), `begin`/`rescue`, ternaries, and `&&`/`||`/`and`/`or`/
   `&&=`/`||=` sequences, with `languages.ruby.limits` overrides (#55).
+- Added PHP (`.php`) language support using `tree-sitter-php` 0.25.2,
+  covering functions, concrete methods, anonymous and arrow functions,
+  `if`/`elseif`/`else if`/`else`, `for`/`foreach`/`while`/`do`, `switch` cases
+  and PHP 8 `match` arms (excluding `default`), `try`/`catch`, ternaries and
+  Elvis `?:`, `goto`, and `&&`/`||`/`and`/`or`/`??`/`??=` sequences, with
+  `languages.php.limits` overrides (#55).
 
 ## Validation
 

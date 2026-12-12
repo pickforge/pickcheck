@@ -27,6 +27,7 @@ pub enum Language {
     C = 13,
     Cpp = 14,
     Ruby = 15,
+    Php = 16,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1187,7 +1188,7 @@ pub(crate) fn is_dart_handler(node: Node<'_>, parent: Option<Node<'_>>) -> bool 
 
 pub(crate) fn has_operator(node: Node<'_>, source: &str, wanted: &[&str]) -> bool {
     if let Some(operator) = node.child_by_field_name("operator") {
-        return wanted.contains(&node_text(operator, source));
+        return wanted.contains(&operator.kind()) || wanted.contains(&node_text(operator, source));
     }
     let mut cursor = node.walk();
     node.children(&mut cursor)
@@ -1249,7 +1250,7 @@ fn function_name(
     }
     let mut child = node;
     for &item in ancestors.iter().rev() {
-        if let Some(name) = binding_name(item, child, source) {
+        if let Some(name) = binding_name(item, child, language, source) {
             return name;
         }
         if is_function(language, item.kind()) {
@@ -1303,6 +1304,11 @@ fn direct_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source
         "function_definition" => {
             if let Some(named) = c_declarator_name(node, source) {
                 return Some(named);
+            }
+        }
+        "property_hook" => {
+            if let Some(named) = named_child_of_kinds(node, &["name"]) {
+                return named.utf8_text(source.as_bytes()).ok();
             }
         }
         _ => {}
@@ -1364,6 +1370,9 @@ fn qualify_method(
             .map_or_else(|| name.to_owned(), |owner| format!("{owner}.{name}"));
     }
     for &item in ancestors.iter().rev() {
+        if item.kind() == "anonymous_class" {
+            return name.to_owned();
+        }
         if def.type_owner_kinds.contains(&item.kind())
             && let Some(owner) = type_owner(item, def, source)
         {
@@ -1402,7 +1411,12 @@ fn receiver_type(node: Node<'_>, source: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String> {
+fn binding_name(
+    node: Node<'_>,
+    value: Node<'_>,
+    language: Language,
+    source: &str,
+) -> Option<String> {
     if node.kind() == "property_declaration" {
         if let Some(name) = swift_property_binding_name(node, value, source) {
             return Some(name);
@@ -1417,10 +1431,10 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
         "init_declarator" => ("declarator", "value"),
         "let_declaration" => ("pattern", "value"),
         "pair" => ("key", "value"),
-        "assignment"
-        | "operator_assignment"
-        | "assignment_expression"
-        | "assignment_statement" => ("left", "right"),
+        "assignment" | "operator_assignment" | "assignment_expression" | "assignment_statement" => {
+            ("left", "right")
+        }
+        "augmented_assignment_expression" if language == Language::Php => ("left", "right"),
         "short_var_declaration" => ("left", "right"),
         _ => return None,
     };
@@ -1493,7 +1507,7 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     if matches!(language, Language::C | Language::Cpp) {
         return c_parameter_count(node, def, source);
     }
-    if language == Language::Ruby {
+    if matches!(language, Language::Ruby | Language::Php) {
         return node
             .child_by_field_name("parameters")
             .map_or(0, |params| count_param_items(params, def, language, source));
@@ -1736,7 +1750,7 @@ fn multi_name_parameter_count(node: Node<'_>, kinds: &[&str]) -> usize {
 fn receiver_parameter(node: Node<'_>, language: Language, source: &str) -> bool {
     if matches!(
         language,
-        Language::Java | Language::CSharp | Language::Ruby
+        Language::Java | Language::CSharp | Language::Ruby | Language::Php
     ) {
         return node.kind() == "receiver_parameter";
     }
@@ -2404,6 +2418,7 @@ mod tests {
                 "c",
                 "cpp",
                 "ruby",
+                "php",
                 "svelte",
             ]
         );
@@ -3303,5 +3318,91 @@ end
             .unwrap();
         let names: Vec<_> = rust_tuple.functions.iter().map(|u| u.function.as_str()).collect();
         assert_eq!(names, ["f", "<anonymous>"]);
+    }
+
+    #[test]
+    fn php_match_promoted_params_elseif_and_closures() {
+        let source = r#"<?php
+interface Contract {
+    public function skipMe(int $a): int;
+}
+class Box implements Contract {
+    public function __construct(
+        private int $a = 1,
+        /* note */ public int $b = 2,
+        int ...$rest,
+    ) {}
+    public function skipMe(int $a): int {
+        return $a;
+    }
+    public function branchBreak(bool $a, bool $b, int $mode, bool $c, bool $d): bool {
+        return ($a && $b) && match ($mode) {
+            1 => $c && $d,
+            default => false,
+        };
+    }
+    public function elseIfForms(int $x): int {
+        if ($x === 1) {
+            return 1;
+        } elseif ($x === 2) {
+            return 2;
+        } else if ($x === 3) {
+            return 3;
+        } else {
+            return 0;
+        }
+    }
+    public function closures(): array {
+        $arrow = fn(int $x) => $x > 0 ? $x : 0;
+        $lazy ??= fn(int $x) => $x + 1;
+        $anon = function (int $self, int $b, int $c, int $d, int $e, int $f, int $g) {
+            return $self;
+        };
+        return [$arrow, $lazy, $anon];
+    }
+    public string $label {
+        get {
+            $inner = fn($a, $b, $c, $d, $e, $f, $g) => $a;
+            return $inner('ok', 1, 2, 3, 4, 5, 6);
+        }
+        set(string $v) {
+            if ($v !== '' AND $v !== 'none') {
+                $this->label = $v;
+            }
+        }
+    }
+    public function make(): object {
+        return new class {
+            public function run(): int {
+                return 1;
+            }
+        };
+    }
+}
+"#;
+        let units: Vec<_> = parse_source(Language::Php, source)
+            .unwrap()
+            .functions
+            .into_iter()
+            .map(|u| (u.function, u.complexity, u.cognitive, u.depth, u.params, u.bool_ops))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                ("Box.__construct".into(), 1, 0, 0, 3, 0),
+                ("Box.skipMe".into(), 1, 0, 0, 1, 0),
+                ("Box.branchBreak".into(), 5, 3, 1, 5, 2),
+                ("Box.elseIfForms".into(), 4, 4, 1, 1, 0),
+                ("Box.closures".into(), 2, 1, 0, 0, 1),
+                ("$arrow".into(), 2, 1, 0, 1, 0),
+                ("$lazy".into(), 1, 0, 0, 1, 0),
+                ("$anon".into(), 1, 0, 0, 7, 0),
+                ("Box.get".into(), 1, 0, 0, 0, 0),
+                ("$inner".into(), 1, 0, 0, 7, 0),
+                ("Box.set".into(), 3, 2, 1, 1, 1),
+                ("Box.make".into(), 1, 0, 0, 0, 0),
+                ("run".into(), 1, 0, 0, 0, 0),
+            ]
+        );
     }
 }
