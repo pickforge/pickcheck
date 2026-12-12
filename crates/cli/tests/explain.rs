@@ -169,7 +169,7 @@ fn selection_by_line_name_and_limit() {
 fn errors_exit_2_with_one_line() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("visit.js"), VISIT).unwrap();
-    fs::write(dir.path().join("Main.kt"), "fun main() {}\n").unwrap();
+    fs::write(dir.path().join("Main.zig"), "pub fn main() void {}\n").unwrap();
     fs::write(dir.path().join("bin.png"), [0x89, 0x50, 0xff, 0xfe]).unwrap();
     fs::write(
         dir.path().join("E.svelte"),
@@ -178,7 +178,7 @@ fn errors_exit_2_with_one_line() {
     .unwrap();
     let cases: [(&[&str], &str); 9] = [
         (&["missing.js"], "cannot read missing.js"),
-        (&["Main.kt"], "no grammar for Main.kt"),
+        (&["Main.zig"], "no grammar for Main.zig"),
         (&["bin.png"], "no grammar for bin.png"),
         (&["E.svelte:3"], "no unit in E.svelte contains line 3"),
         (&["visit.js:40"], "no unit in visit.js contains line 40"),

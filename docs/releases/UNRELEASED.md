@@ -10,6 +10,12 @@
   `case` arms (excluding bare `*` wildcards), arithmetic ternaries, command
   lists (`&&`, `||`), and test/arithmetic boolean expressions (`&&`, `||`, `-a`,
   `-o`), with `languages.shell.limits` overrides (#55).
+- Added Kotlin (`.kt`, `.kts`) language support using `tree-sitter-kotlin-sg`
+  0.4.1, covering functions, methods, secondary constructors, `init` blocks,
+  getters/setters, lambdas, `if`/`else if`/`else`, `for`/`while`/`do-while`,
+  `when` arms (including Kotlin 2.1 guards, excluding `else`), `try`/`catch`,
+  labeled `break@`/`continue@`, and `&&`/`||`/`?:` (Elvis) sequences, with
+  `languages.kotlin.limits` overrides (#55).
 
 ## Validation
 

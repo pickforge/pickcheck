@@ -20,6 +20,7 @@ pub enum Language {
     Python = 6,
     Go = 7,
     Shell = 8,
+    Kotlin = 9,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -617,15 +618,26 @@ fn measure_node(
             depth: next_depth,
             in_bool_chain: child_in_bool,
             is_else_if: child_is_if && (ctx.in_if_else_clause || if_alt == Some(child.id())),
-            in_if_else_clause: is_if
-                && child.kind() == "else_clause"
-                && !language.def().cognitive_then_if,
+            in_if_else_clause: is_if_else_wrapper(is_if, child, if_alt, language),
             is_dart_handler: is_dart_try
                 && child.kind() == "block"
                 && dart_try_body != Some(child.id()),
         };
         measure_node(child, root_id, language, source, child_ctx, score);
     }
+}
+
+fn is_if_else_wrapper(
+    is_if: bool,
+    child: Node<'_>,
+    if_alt: Option<usize>,
+    language: Language,
+) -> bool {
+    if !is_if || language.def().cognitive_then_if {
+        return false;
+    }
+    child.kind() == "else_clause"
+        || (child.kind() == "control_structure_body" && if_alt == Some(child.id()))
 }
 
 fn boolean_operators_in_chain(
@@ -635,7 +647,7 @@ fn boolean_operators_in_chain(
     source: &str,
 ) -> usize {
     if node.id() != root_id
-        && (is_nested_function(language, node) || is_conditional_expression(node.kind()))
+        && (is_nested_function(language, node) || is_bool_chain_boundary(language, node.kind()))
     {
         return 0;
     }
@@ -649,6 +661,11 @@ fn boolean_operators_in_chain(
 
 fn is_conditional_expression(kind: &str) -> bool {
     matches!(kind, "conditional_expression" | "ternary_expression")
+}
+
+fn is_bool_chain_boundary(language: Language, kind: &str) -> bool {
+    is_conditional_expression(kind)
+        || language.def().bool_chain_boundary_kinds.contains(&kind)
 }
 
 fn is_boolean_operator(node: Node<'_>, language: Language, source: &str) -> bool {
@@ -859,11 +876,67 @@ fn unit_name_node<'tree>(
         return Some(inner);
     }
     let wrapped = parent.and_then(|parent| redirected_function(language, parent)) == Some(node);
-    (is_function(language, node.kind()) && !wrapped).then_some(node)
+    if !is_function(language, node.kind()) || wrapped {
+        return None;
+    }
+    if is_bodyless_declaration(node, language) {
+        return None;
+    }
+    Some(node)
 }
 
-/// Visits every measurable part of a function unit: its `body` field plus any
-/// attached Shell `redirect` children on the function or its enclosing wrapper.
+fn is_bodyless_declaration(node: Node<'_>, language: Language) -> bool {
+    let Some(body_kind) = required_body_kind(language, node.kind()) else {
+        return false;
+    };
+    if body_kind == "statements" {
+        return node.kind() == "secondary_constructor" && !has_anonymous_token(node, "{");
+    }
+    named_child_of_kinds(node, &[body_kind]).is_none()
+}
+
+fn has_anonymous_token(node: Node<'_>, token: &str) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| !child.is_named() && child.kind() == token)
+}
+
+fn required_body_kind(language: Language, kind: &str) -> Option<&'static str> {
+    language
+        .def()
+        .body_child_kinds
+        .iter()
+        .find(|(fn_kind, _)| *fn_kind == kind)
+        .map(|(_, body_kind)| *body_kind)
+}
+
+fn named_child_of_kinds<'tree>(node: Node<'tree>, kinds: &[&str]) -> Option<Node<'tree>> {
+    if kinds.is_empty() {
+        return None;
+    }
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| kinds.contains(&child.kind()))
+}
+
+fn child_after_token<'tree>(node: Node<'tree>, token: &str) -> Option<Node<'tree>> {
+    let mut seen = false;
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if !child.is_named() {
+            seen |= child.kind() == token;
+            continue;
+        }
+        if seen && !child.is_extra() {
+            return Some(child);
+        }
+    }
+    None
+}
+
+/// Visits every measurable part of a function unit: its `body` field (or
+/// grammar-defined body child) plus any attached Shell `redirect` children on
+/// the function or its enclosing wrapper.
 pub(crate) fn visit_unit_parts<'tree>(
     node: Node<'tree>,
     language: Language,
@@ -873,6 +946,12 @@ pub(crate) fn visit_unit_parts<'tree>(
         visit(inner.child_by_field_name("body").unwrap_or(inner));
         visit_redirects(inner, &mut visit);
         visit_redirects(node, &mut visit);
+        return;
+    }
+    if let Some(body_kind) = required_body_kind(language, node.kind()) {
+        if let Some(body) = named_child_of_kinds(node, &[body_kind]) {
+            visit(body);
+        }
         return;
     }
     visit(node.child_by_field_name("body").unwrap_or(node));
@@ -959,8 +1038,11 @@ fn is_decision(node: Node<'_>, def: &LanguageDef, source: &str, dart_handler: bo
             .default_arm_wildcard
             .is_some_and(|wildcard| is_default_arm(node, wildcard, source));
     }
-    if def.alternative_field_decisions.contains(&kind) {
-        return node.child_by_field_name("alternative").is_some();
+    if let Some((_, field)) = def.field_decisions.iter().find(|(k, _)| *k == kind) {
+        return node.child_by_field_name(field).is_some();
+    }
+    if let Some((_, child_kind)) = def.child_kind_decisions.iter().find(|(k, _)| *k == kind) {
+        return named_child_of_kinds(node, &[child_kind]).is_some();
     }
     matches_operator_table(node, source, def.decision_operator_nodes)
 }
@@ -1045,6 +1127,23 @@ fn function_name(
 fn direct_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source str> {
     if let Some(named) = node.child_by_field_name("name") {
         return named.utf8_text(source.as_bytes()).ok();
+    }
+    match node.kind() {
+        "secondary_constructor" => return Some("constructor"),
+        "anonymous_initializer" => return Some("init"),
+        "getter" => return Some("get"),
+        "setter" => return Some("set"),
+        "class_declaration" | "object_declaration" | "companion_object" => {
+            if let Some(named) = named_child_of_kinds(node, &["type_identifier"]) {
+                return named.utf8_text(source.as_bytes()).ok();
+            }
+        }
+        "function_declaration" => {
+            if let Some(named) = named_child_of_kinds(node, &["simple_identifier"]) {
+                return named.utf8_text(source.as_bytes()).ok();
+            }
+        }
+        _ => {}
     }
     matches!(
         node.kind(),
@@ -1142,6 +1241,12 @@ fn receiver_type(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String> {
+    if node.kind() == "property_declaration" {
+        let assigned = child_after_token(node, "=")?;
+        return (assigned.id() == value.id())
+            .then(|| kotlin_property_name(node, source).map(str::to_owned))
+            .flatten();
+    }
     let (name_field, value_field) = match node.kind() {
         "variable_declarator" | "initialized_variable_definition" => ("name", "value"),
         "let_declaration" => ("pattern", "value"),
@@ -1159,20 +1264,42 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
     (!text.is_empty() && !text.contains([' ', '\n'])).then(|| text.to_owned())
 }
 
+fn kotlin_property_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source str> {
+    let decl = named_child_of_kinds(node, &["variable_declaration"])?;
+    let ident = named_child_of_kinds(decl, &["simple_identifier"])?;
+    ident.utf8_text(source.as_bytes()).ok()
+}
+
 fn binding_wrapper(kind: &str) -> bool {
-    matches!(kind, "parenthesized_expression" | "expression_list")
+    matches!(
+        kind,
+        "parenthesized_expression" | "expression_list" | "annotated_lambda"
+    )
 }
 
 fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
+    let def = language.def();
     let params = node
         .child_by_field_name("parameters")
+        .or_else(|| named_child_of_kinds(node, def.param_list_kinds))
         .or_else(|| descendant_field(node, "parameters"));
     let Some(params) = params else {
-        return usize::from(node.child_by_field_name("parameter").is_some());
+        let single = node.child_by_field_name("parameter").is_some()
+            || (node.kind() == "setter"
+                && named_child_of_kinds(node, &["parameter_with_optional_type"]).is_some());
+        return usize::from(single);
     };
     let mut cursor = params.walk();
     let children: Vec<_> = params.named_children(&mut cursor).collect();
-    let multi = language.def().multi_name_param_kinds;
+    if !def.param_item_kinds.is_empty() {
+        return children
+            .iter()
+            .filter(|child| {
+                def.param_item_kinds.contains(&child.kind()) && !receiver_parameter(**child, source)
+            })
+            .count();
+    }
+    let multi = def.multi_name_param_kinds;
     if !multi.is_empty() {
         return children
             .iter()
@@ -1854,6 +1981,7 @@ mod tests {
                 "python",
                 "go",
                 "shell",
+                "kotlin",
                 "svelte",
             ]
         );
@@ -2314,5 +2442,51 @@ class Screen {
         let heredoc = "f() { cat; } <<EOF\n$(if true; then echo out; fi)\nEOF\n";
         let unit = &parse_source(Language::Shell, heredoc).unwrap().functions[0];
         assert!(heredoc[unit.span.0..unit.span.1].contains("EOF"));
+    }
+
+    #[test]
+    fn kotlin_guards_bodyless_decls_destructuring_and_labeled_returns() {
+        let source = r#"
+interface Api {
+    fun ping(x: Int = if (true) 1 else 2): Int
+}
+class Box(val n: Int) {
+    constructor(s: String) : this(s.length)
+    constructor(x: Int, y: Int = if (true) 1 else 2) : this(x + y) {}
+}
+fun classify(x: Any, ok: Boolean): Int = when (x) {
+    is Int if x > 0 && ok -> 1
+    else -> 0
+}
+fun lambdas(items: List<Pair<Int, Int>>) {
+    val empty = {}
+    val pair = { (a, b): Pair<Int, Int>, c: Int -> a + b + c }
+    items.forEach { if (it.first == 0) return@forEach }
+}
+"#;
+        let units = parse_source(Language::Kotlin, source).unwrap().functions;
+        let summary: Vec<_> = units
+            .iter()
+            .map(|u| {
+                (
+                    u.function.as_str(),
+                    u.complexity,
+                    u.cognitive,
+                    u.depth,
+                    u.params,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Box.constructor", 1, 0, 0, 2),
+                ("classify", 3, 2, 1, 2),
+                ("lambdas", 1, 0, 0, 1),
+                ("empty", 1, 0, 0, 0),
+                ("pair", 1, 0, 0, 2),
+                ("<anonymous>", 2, 1, 1, 0),
+            ]
+        );
     }
 }
