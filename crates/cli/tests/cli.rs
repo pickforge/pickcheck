@@ -1803,6 +1803,21 @@ fn source_build_makes_no_update_check_and_refuses_to_update() {
     assert_eq!(update.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&update.stderr).trim_end(),
+        "error: this pickcheck was built from source and does not update itself; \
+         build the new version or install a release"
+    );
+    let talanton_update = Command::new(env!("CARGO_BIN_EXE_talanton"))
+        .current_dir(dir.path())
+        .env("TALANTON_HOME", home.path())
+        .env_remove("CI")
+        .env_remove("TALANTON_NO_UPDATE_CHECK")
+        .env_remove("PICKCHECK_NO_UPDATE_CHECK")
+        .arg("update")
+        .output()
+        .unwrap();
+    assert_eq!(talanton_update.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&talanton_update.stderr).trim_end(),
         "error: this talanton was built from source and does not update itself; \
          build the new version or install a release"
     );

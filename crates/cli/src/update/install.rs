@@ -12,7 +12,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
-use super::{Asset, Context, DOWNLOAD_TIMEOUT, DOWNLOAD_URL, FROM_SOURCE, latest, net};
+use super::{
+    Asset, Context, DOWNLOAD_TIMEOUT, DOWNLOAD_URL, from_source_message, latest, net,
+};
 
 const NPM_HINT: &str = "npm install --global @pickforge/talanton";
 
@@ -29,16 +31,16 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    pub(super) fn line(&self) -> String {
+    pub(super) fn line(&self, program: &str) -> String {
         match self {
-            Outcome::Current(installed) => format!("talanton {installed} is up to date"),
+            Outcome::Current(installed) => format!("{program} {installed} is up to date"),
             Outcome::Updated {
                 from,
                 version,
                 previous,
             } => {
                 let mut line = format!(
-                    "updated talanton {from} to {version}; the previous binary is {}",
+                    "updated {program} {from} to {version}; the previous binary is {}",
                     previous.display()
                 );
                 if in_node_modules(previous) {
@@ -81,11 +83,11 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 /// process that holds the file `lock` installs.
 pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Result<Outcome> {
     if !context.release {
-        bail!(FROM_SOURCE);
+        bail!("{}", from_source_message(context.program));
     }
     let folder = binary.parent().context("the binary has no folder")?;
     let Some(_lock) = super::lock(lock).map_err(|_| cannot_write(folder))? else {
-        bail!("another talanton update is running");
+        bail!("another {} update is running", context.program);
     };
     // Another update may have replaced the file after this process started.
     // The version on disk counts, so that update is never undone.
@@ -108,6 +110,7 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
         &archive,
         staging.path(),
         context.target,
+        context.program,
     )?;
     check_runs(&new, &release.version)?;
     let previous = replace(binary, &new, staging.path())?;
@@ -172,7 +175,13 @@ fn check_asset(bytes: &[u8], asset: &Asset) -> Result<()> {
 /// Unpacks the checked archive with the system `tar` and returns the binary in
 /// it. A `tar.xz` holds one folder named after the target; a `zip` holds the
 /// files at its root.
-fn unpack(tar: &OsStr, archive: &Path, staging: &Path, target: &str) -> Result<PathBuf> {
+fn unpack(
+    tar: &OsStr,
+    archive: &Path,
+    staging: &Path,
+    target: &str,
+    program: &str,
+) -> Result<PathBuf> {
     let dir = staging.join("unpacked");
     fs::create_dir(&dir).context("cannot unpack the release")?;
     let zip = archive
@@ -199,26 +208,41 @@ fn unpack(tar: &OsStr, archive: &Path, staging: &Path, target: &str) -> Result<P
         let needs = if zip { "" } else { " (it needs xz)" };
         bail!("cannot unpack the release with tar{needs}: {reason}");
     }
-    let candidates: [PathBuf; 4] = if zip {
+    let binary = unpack_candidates(&dir, target, zip, program)
+        .into_iter()
+        .find(|path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
+        .ok_or_else(|| anyhow!("the release archive has no {program} binary"))?;
+    Ok(binary)
+}
+
+fn unpack_candidates(dir: &Path, target: &str, zip: bool, program: &str) -> [PathBuf; 6] {
+    let (primary, fallback) = match (program == "pickcheck", zip) {
+        (true, true) => ("pickcheck.exe", "talanton.exe"),
+        (true, false) => ("pickcheck", "talanton"),
+        (false, true) => ("talanton.exe", "pickcheck.exe"),
+        (false, false) => ("talanton", "pickcheck"),
+    };
+    let talanton_dir = dir.join(format!("pickforge-talanton-{target}"));
+    let legacy_dir = dir.join(format!("pickcheck-{target}"));
+    if zip {
         [
-            dir.join("talanton.exe"),
-            dir.join(format!("pickforge-talanton-{target}")).join("talanton.exe"),
-            dir.join("pickcheck.exe"),
-            dir.join(format!("pickcheck-{target}")).join("pickcheck.exe"),
+            dir.join(primary),
+            talanton_dir.join(primary),
+            legacy_dir.join(primary),
+            dir.join(fallback),
+            talanton_dir.join(fallback),
+            legacy_dir.join(fallback),
         ]
     } else {
         [
-            dir.join(format!("pickforge-talanton-{target}")).join("talanton"),
-            dir.join("talanton"),
-            dir.join(format!("pickcheck-{target}")).join("pickcheck"),
-            dir.join("pickcheck"),
+            talanton_dir.join(primary),
+            legacy_dir.join(primary),
+            dir.join(primary),
+            talanton_dir.join(fallback),
+            legacy_dir.join(fallback),
+            dir.join(fallback),
         ]
-    };
-    let binary = candidates
-        .into_iter()
-        .find(|path| fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()))
-        .ok_or_else(|| anyhow!("the release archive has no talanton binary"))?;
-    Ok(binary)
+    }
 }
 
 /// Runs the new binary once, so a build that cannot start on this system never

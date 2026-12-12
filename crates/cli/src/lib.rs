@@ -230,7 +230,7 @@ pub fn main_for(program: &'static str) -> ExitCode {
     match outcome {
         Ok(code) => {
             if let Some(show) = notice {
-                update::after_command(show);
+                update::after_command(show, program);
             }
             ExitCode::from(code)
         }
@@ -320,7 +320,7 @@ fn run(cli: Cli, program: &'static str, structured: bool) -> Result<u8> {
         ),
         Command::Init => init(),
         Command::Doctor { coverage } => doctor(coverage, program, stdout_palette),
-        Command::Update { check } => update::command(check),
+        Command::Update { check } => update::command(check, program),
     }
 }
 
@@ -509,7 +509,7 @@ fn init() -> Result<u8> {
     Ok(0)
 }
 
-fn doctor(coverage: bool, program: &str, palette: style::Palette) -> Result<u8> {
+fn doctor(coverage: bool, program: &'static str, palette: style::Palette) -> Result<u8> {
     let cwd = env::current_dir()?;
     let resolved = load_config(&cwd, None)?;
     println!(
@@ -530,7 +530,7 @@ fn doctor(coverage: bool, program: &str, palette: style::Palette) -> Result<u8> 
         palette.muted("state directory:"),
         hooks::state_dir()?.display()
     );
-    println!("{} {}", palette.muted("update:"), update::doctor_line());
+    println!("{} {}", palette.muted("update:"), update::doctor_line(program));
     for grammar in grammar_inventory() {
         println!(
             "{}: {} {}",

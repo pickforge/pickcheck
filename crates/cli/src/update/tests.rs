@@ -71,6 +71,7 @@ pub(super) fn context<'a>(fetch: &'a Fetch<'a>, current: &str) -> Context<'a> {
         fetch,
         key: TEST_KEY,
         current: version(current),
+        program: "talanton",
         release: true,
         target: TARGET,
         manifest_timeout: MANIFEST_TIMEOUT,
@@ -197,12 +198,21 @@ fn check_reports_one_line() {
     let context = context(&fetch, "0.5.0");
     let found = latest(&context, &context.current).unwrap();
     assert_eq!(
-        check_line(&context.current, found.as_ref()),
+        check_line("talanton", &context.current, found.as_ref()),
         "talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'"
     );
     assert_eq!(
-        check_line(&context.current, None),
+        check_line("talanton", &context.current, None),
         "talanton 0.5.0 is up to date"
+    );
+    // Compatibility alias keeps `pickcheck` hints so bridge installs never recommend a missing binary.
+    assert_eq!(
+        check_line("pickcheck", &context.current, found.as_ref()),
+        "pickcheck 9.9.9 is available (this is 0.5.0); run 'pickcheck update'"
+    );
+    assert_eq!(
+        check_line("pickcheck", &context.current, None),
+        "pickcheck 0.5.0 is up to date"
     );
 }
 
