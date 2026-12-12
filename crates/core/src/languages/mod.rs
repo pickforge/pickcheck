@@ -1,0 +1,213 @@
+//! Registry of supported languages. Each language lives in its own module as a
+//! `LanguageDef` data table read by the metric walkers in `language.rs` and
+//! `cognitive.rs`.
+
+mod dart;
+mod go;
+mod javascript;
+mod python;
+mod rust;
+mod svelte;
+mod tsx;
+mod typescript;
+
+use tree_sitter::Language as TsLanguage;
+
+use crate::language::{GrammarInfo, Language};
+
+/// How a labeled `break` or `continue` carries its label in a grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JumpLabel {
+    Field(&'static str),
+    NamedChild(&'static str),
+}
+
+/// How an unfielded child of a cognitive structural construct is classified as
+/// part of the header (same nesting level) vs the body (one level deeper).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnfieldedHeader {
+    /// Only the named child at this 0-based index belongs to the header.
+    Index(usize),
+    /// Every named child whose kind differs from this body kind belongs to the
+    /// header.
+    NotKind(&'static str),
+    /// No unfielded child belongs to the header.
+    Never,
+}
+
+/// Declarative specification of one language: grammar, file extensions,
+/// cyclomatic/depth/bool_ops/cognitive node tables, naming, and coverage lists.
+#[derive(Clone, Copy)]
+pub(crate) struct LanguageDef {
+    pub(crate) language: Language,
+    /// Config key under `languages.<name>` and public `Language::name()`.
+    pub(crate) config_name: &'static str,
+    /// Label printed by `doctor --coverage`.
+    pub(crate) coverage_name: &'static str,
+    /// Lowercase file extensions (without leading dot).
+    pub(crate) extensions: &'static [&'static str],
+    pub(crate) grammar: fn() -> TsLanguage,
+    /// Entry in `doctor` grammar inventory (`None` when sharing a crate with
+    /// another definition, as TSX shares `tree-sitter-typescript`).
+    pub(crate) grammar_info: Option<GrammarInfo>,
+    /// True only for Svelte components, whose `<script>` blocks and template
+    /// expressions are parsed with embedded JS/TS grammars.
+    pub(crate) svelte_component: bool,
+    pub(crate) widget_depth: bool,
+    pub(crate) function_kinds: &'static [&'static str],
+    pub(crate) method_kinds: &'static [&'static str],
+    /// Function kinds that count as methods when enclosed by `type_owner_kinds`.
+    pub(crate) method_in_type_kinds: &'static [&'static str],
+    pub(crate) type_owner_kinds: &'static [&'static str],
+    /// Field on a `type_owner_kinds` node that holds the owner name (`None`
+    /// uses `direct_name`).
+    pub(crate) type_owner_field: Option<&'static str>,
+    /// Field on a method node that holds its receiver type (Go).
+    pub(crate) receiver_method_field: Option<&'static str>,
+    /// Parameter declaration kinds where one node can name multiple parameters
+    /// sharing a type (Go `a, b int`).
+    pub(crate) multi_name_param_kinds: &'static [&'static str],
+    pub(crate) decision_kinds: &'static [&'static str],
+    /// Match/switch arm kinds that count as decisions unless they are a bare
+    /// `_` wildcard arm.
+    pub(crate) non_default_arm_kinds: &'static [&'static str],
+    /// Node kinds that count as a cyclomatic decision when their `alternative`
+    /// field is present (Rust `let ... else`).
+    pub(crate) alternative_field_decisions: &'static [&'static str],
+    /// Whether non-`body` `block` children of `try_statement` are catch
+    /// handlers (Dart `on T {}`).
+    pub(crate) try_handler_block: bool,
+    /// `(node_kind, operators)` pairs that count as cyclomatic decisions when
+    /// their operator matches.
+    pub(crate) decision_operator_nodes: &'static [(&'static str, &'static [&'static str])],
+    /// Node kinds that unconditionally count as a boolean operator.
+    pub(crate) bool_op_kinds: &'static [&'static str],
+    /// `(node_kind, operators)` pairs that count as boolean operators when
+    /// their operator matches.
+    pub(crate) bool_op_operator_nodes: &'static [(&'static str, &'static [&'static str])],
+    /// `(node_kind, token)` pairs whose anonymous `token` children each count
+    /// for cyclomatic complexity and `bool_ops` (Rust `let_chain`).
+    pub(crate) token_chain_kinds: &'static [(&'static str, &'static str)],
+    pub(crate) depth_kinds: &'static [&'static str],
+    pub(crate) cognitive_if_kinds: &'static [&'static str],
+    pub(crate) cognitive_structural: &'static [(&'static str, &'static str)],
+    pub(crate) cognitive_alternative_field: &'static [(&'static str, &'static str)],
+    /// `(kind, label, excluded_parent_kind)` for flat structural constructs
+    /// (`1 + nesting`, does not increase nesting for children).
+    pub(crate) cognitive_flat_structural: &'static [(&'static str, &'static str, Option<&'static str>)],
+    pub(crate) cognitive_flat: &'static [(&'static str, &'static str)],
+    pub(crate) cognitive_labeled_jumps: &'static [(&'static str, JumpLabel)],
+    pub(crate) cognitive_sequence_kinds: &'static [(&'static str, &'static str)],
+    pub(crate) cognitive_sequence_operators: &'static [(&'static str, &'static [&'static str])],
+    pub(crate) cognitive_assignment_operators: &'static [(&'static str, &'static [&'static str])],
+    pub(crate) cognitive_unfielded_headers: &'static [(&'static str, UnfieldedHeader)],
+    /// Python lists each `elif`/`else` as its own `alternative` field on `if`.
+    pub(crate) cognitive_multi_alternative_if: bool,
+    /// Grammar node kinds classified by this language for `doctor --coverage`.
+    pub(crate) coverage_classified: &'static [&'static str],
+    /// Grammar node kinds explicitly ignored by `doctor --coverage`.
+    pub(crate) coverage_ignored: &'static [&'static str],
+}
+
+impl LanguageDef {
+    pub(crate) const EMPTY: Self = Self {
+        language: Language::Svelte,
+        config_name: "",
+        coverage_name: "",
+        extensions: &[],
+        grammar: svelte::grammar,
+        grammar_info: None,
+        svelte_component: false,
+        widget_depth: false,
+        function_kinds: &[],
+        method_kinds: &[],
+        method_in_type_kinds: &[],
+        type_owner_kinds: &[],
+        type_owner_field: None,
+        receiver_method_field: None,
+        multi_name_param_kinds: &[],
+        decision_kinds: &[],
+        non_default_arm_kinds: &[],
+        alternative_field_decisions: &[],
+        try_handler_block: false,
+        decision_operator_nodes: &[],
+        bool_op_kinds: &[],
+        bool_op_operator_nodes: &[],
+        token_chain_kinds: &[],
+        depth_kinds: &[],
+        cognitive_if_kinds: &[],
+        cognitive_structural: &[],
+        cognitive_alternative_field: &[],
+        cognitive_flat_structural: &[],
+        cognitive_flat: &[],
+        cognitive_labeled_jumps: &[],
+        cognitive_sequence_kinds: &[],
+        cognitive_sequence_operators: &[],
+        cognitive_assignment_operators: &[],
+        cognitive_unfielded_headers: &[],
+        cognitive_multi_alternative_if: false,
+        coverage_classified: &[],
+        coverage_ignored: &[],
+    };
+}
+
+/// Every supported language, indexed by `Language as usize`.
+pub(crate) const COUNT: usize = 8;
+
+pub(crate) static ALL: [&LanguageDef; COUNT] = [
+    &javascript::DEF,
+    &typescript::DEF,
+    &tsx::DEF,
+    &svelte::DEF,
+    &dart::DEF,
+    &rust::DEF,
+    &python::DEF,
+    &go::DEF,
+];
+
+pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
+    ALL[language as usize]
+}
+
+pub(crate) fn by_extension(ext: &str) -> Option<Language> {
+    ALL.iter()
+        .find(|def| def.extensions.contains(&ext))
+        .map(|def| def.language)
+}
+
+pub(crate) fn is_known_config_name(name: &str) -> bool {
+    ALL.iter().any(|def| def.config_name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_indices_match_language_discriminants_and_unique_extensions() {
+        let mut extensions = std::collections::BTreeSet::new();
+        for (index, def) in ALL.iter().enumerate() {
+            assert_eq!(def.language as usize, index);
+            assert!(!def.config_name.is_empty());
+            assert!(!def.coverage_name.is_empty());
+            assert!(!def.extensions.is_empty());
+            assert!(is_known_config_name(def.config_name));
+            // Exhaustive match so adding a `Language` variant requires updating `ALL`.
+            let matched = match def.language {
+                Language::JavaScript
+                | Language::TypeScript
+                | Language::Tsx
+                | Language::Svelte
+                | Language::Dart
+                | Language::Rust
+                | Language::Python
+                | Language::Go => true,
+            };
+            assert!(matched);
+            for ext in def.extensions {
+                assert!(extensions.insert(*ext), "duplicate extension {ext}");
+            }
+        }
+        assert!(!is_known_config_name("unknown"));
+    }
+}

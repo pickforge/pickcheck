@@ -1,0 +1,95 @@
+use crate::language::{GrammarInfo, Language};
+
+use super::{JumpLabel, LanguageDef};
+
+pub(super) const DEF: LanguageDef = LanguageDef {
+    language: Language::JavaScript,
+    config_name: "javascript",
+    coverage_name: "javascript",
+    extensions: &["js", "mjs", "cjs", "jsx"],
+    grammar: || tree_sitter_javascript::LANGUAGE.into(),
+    grammar_info: Some(GrammarInfo {
+        language: "javascript",
+        grammar: "tree-sitter-javascript",
+        version: "0.25.0",
+    }),
+    function_kinds: &[
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+        "method_definition",
+        "generator_function",
+        "generator_function_declaration",
+    ],
+    method_kinds: &["method_definition"],
+    type_owner_kinds: &["class_declaration", "class"],
+    decision_kinds: &[
+        "if_statement",
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "do_statement",
+        "switch_case",
+        "catch_clause",
+        "ternary_expression",
+    ],
+    decision_operator_nodes: &[
+        ("binary_expression", &["&&", "||", "??", "&&=", "||=", "??="]),
+        (
+            "augmented_assignment_expression",
+            &["&&", "||", "??", "&&=", "||=", "??="],
+        ),
+    ],
+    bool_op_operator_nodes: &[
+        ("binary_expression", &["&&", "||", "??", "&&=", "||=", "??="]),
+        (
+            "augmented_assignment_expression",
+            &["&&", "||", "??", "&&=", "||=", "??="],
+        ),
+    ],
+    depth_kinds: &[
+        "if_statement",
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "do_statement",
+        "switch_statement",
+        "try_statement",
+    ],
+    cognitive_if_kinds: &["if_statement"],
+    cognitive_structural: &[
+        ("for_statement", "for"),
+        ("for_in_statement", "for"),
+        ("while_statement", "while"),
+        ("do_statement", "do"),
+        ("switch_statement", "switch"),
+        ("catch_clause", "catch"),
+        ("ternary_expression", "ternary"),
+    ],
+    cognitive_labeled_jumps: &[
+        ("break_statement", JumpLabel::Field("label")),
+        ("continue_statement", JumpLabel::Field("label")),
+    ],
+    cognitive_sequence_operators: &[("binary_expression", &["&&", "||", "??"])],
+    cognitive_assignment_operators: &[("augmented_assignment_expression", &["&&=", "||=", "??="])],
+    coverage_classified: &[
+        "if",
+        "for",
+        "while",
+        "switch",
+        "case",
+        "catch",
+        "if_statement",
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "switch_statement",
+        "switch_case",
+        "switch_default",
+        "catch_clause",
+        "ternary_expression",
+        "binary_expression",
+    ],
+    coverage_ignored: &["switch_body"],
+    ..LanguageDef::EMPTY
+};
