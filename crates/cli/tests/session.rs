@@ -1712,6 +1712,105 @@ fn many_gone_files_widen_the_names_diff_of_an_edit() {
     );
 }
 
+/// `Stop` scopes its hunk diff to the recorded changed files (and their rename
+/// sources) instead of diffing unrelated files brought in by a merge or pull,
+/// and skips the hunk diff entirely when no recorded tracked file changed.
+#[test]
+fn stop_passes_recorded_files_as_pathspecs_and_skips_unrelated_merge_files() {
+    let other_names = (0..20)
+        .map(|index| format!("other{index}.js"))
+        .collect::<Vec<_>>();
+    let mut files = other_names
+        .iter()
+        .map(|name| (name.as_str(), "// initial\n"))
+        .collect::<Vec<_>>();
+    let a = simple("a");
+    let r = simple("renamed");
+    files.push(("a.js", &a));
+    files.push(("r_old.js", &r));
+    let (dir, state) = repo(&files);
+    let root = dir.path();
+
+    // Branch off before the session starts to simulate an upstream merge.
+    git(root, &["checkout", "-qb", "upstream"]);
+    for name in &other_names {
+        fs::write(root.join(name), violating("upstream", 16)).unwrap();
+    }
+    commit_all(root, "upstream changes");
+    git(root, &["checkout", "-q", "main"]);
+
+    start(&state, root, "scoped-stop");
+    git(root, &["merge", "-q", "--no-edit", "upstream"]);
+
+    // No recorded tracked file changed: Stop runs no hunk diff at all.
+    let stop_input = json!({"hook_event_name":"Stop", "session_id":"scoped-stop", "cwd":root});
+    let (output, commands) = traced(&state, &stop_input);
+    assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| command.contains("--unified=0 --text")),
+        "expected no hunk diff when no recorded file changed: {commands:#?}"
+    );
+
+    // Edit `a.js` and rename `r_old.js -> r_new.js` in the session.
+    fs::write(root.join("a.js"), violating("a", 16)).unwrap();
+    let _ = edit(&state, root, "scoped-stop", "a.js");
+    fs::write(root.join("r_old.js"), touched_simple("renamed")).unwrap();
+    let _ = edit(&state, root, "scoped-stop", "r_old.js");
+    git(root, &["mv", "r_old.js", "r_new.js"]);
+
+    let (output, commands) = traced(&state, &stop_input);
+    let reason = block_reason(&output);
+    assert!(reason.contains("FAIL a.js  1 function"), "{reason}");
+    assert!(!reason.contains("other0.js"), "{reason}");
+
+    let hunk_diff = commands
+        .iter()
+        .find(|command| command.contains("--unified=0 --text"))
+        .unwrap_or_else(|| panic!("missing hunk diff: {commands:#?}"));
+    let (_, pathspecs) = hunk_diff.split_once(" -- ").unwrap();
+    let passed = pathspecs.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(passed.len(), 3, "{hunk_diff}");
+    assert!(passed.contains(&"':(literal)a.js'"), "{hunk_diff}");
+    assert!(passed.contains(&"':(literal)r_new.js'"), "{hunk_diff}");
+    assert!(passed.contains(&"':(literal)r_old.js'"), "{hunk_diff}");
+}
+
+/// Session ids that match Windows reserved device names (`CON`, `NUL`, etc.)
+/// are prefixed so anchor, log, and counter files never resolve to a device.
+#[test]
+fn reserved_windows_device_session_ids_use_safe_state_files() {
+    let (dir, state) = repo(&[("a.js", &simple("a"))]);
+    let root = dir.path();
+    for id in ["CON", "nul", "COM1.extra"] {
+        start(&state, root, id);
+        fs::write(root.join("a.js"), violating("a", 16)).unwrap();
+        let reason = block_reason(&stop(&state, root, id));
+        assert!(reason.contains("FAIL a.js"), "{id}: {reason}");
+    }
+    let session_names = fs::read_dir(state.path().join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        session_names.iter().all(|name| name.starts_with('_')),
+        "{session_names:?}"
+    );
+    let counter_names = fs::read_dir(state.path())
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            name.ends_with(".count").then_some(name)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(counter_names.len(), 3, "{counter_names:?}");
+    assert!(
+        counter_names.iter().all(|name| name.starts_with('_')),
+        "{counter_names:?}"
+    );
+}
+
 /// Every stderr note of a session, the unverified notes and the state
 /// failure notes, is a failed write when stderr cannot be written, and the
 /// exit code and stdout stay those of a writable stderr.

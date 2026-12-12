@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -183,6 +183,12 @@ type Spans = BTreeMap<PathBuf, Vec<LineRange>>;
 /// Recorded files that no longer exist, passed beyond this count, would make
 /// a post-edit diff command too long; the diff then covers the whole tree.
 const MAX_RENAME_SOURCES: usize = 100;
+/// Maximum number of file pathspecs passed to `Stop`'s hunk diff before
+/// widening to the whole tree.
+const MAX_STOP_PATHSPECS: usize = 100;
+/// Maximum estimated byte length of pathspec arguments passed to a `git diff`
+/// command, leaving wide headroom below Windows' 32 KiB `CreateProcess` limit.
+const MAX_PATHSPEC_BYTES: usize = 16 * 1024;
 
 /// What a hook measures.
 enum Mode {
@@ -690,7 +696,8 @@ fn in_diff(changes: &ChangedFiles, path: &Path) -> bool {
 
 /// The diff from `base`, with the names diff when it differs from the one
 /// against `HEAD`. For an edit it covers only the edited file, its rename
-/// source, and the repository configs.
+/// source, and the repository configs; for `Stop` it scopes the hunk diff to
+/// the recorded changed files when within the pathspec caps.
 fn session_diff(
     snapshot: &Snapshot,
     session: &Session,
@@ -698,36 +705,100 @@ fn session_diff(
     edited: Option<&Path>,
 ) -> Result<(Spans, Option<DiffStatus>)> {
     let root = &snapshot.repo.root;
-    let candidates =
-        edited.map_or_else(Vec::new, |edited| rename_candidates(root, session, edited));
     let status = if base == snapshot.repo.head {
         None
     } else {
+        let candidates =
+            edited.map_or_else(Vec::new, |edited| rename_candidates(root, session, edited));
         Some(diff_status(root, base, &candidates)?)
     };
+    let names = status.as_ref().unwrap_or(&snapshot.status);
     let Some(edited) = edited else {
-        return Ok((diff_spans(root, base, &[])?, status));
+        let spans = match stop_diff_paths(session, names) {
+            Some(paths) if paths.is_empty() => BTreeMap::new(),
+            Some(paths) => diff_spans(root, base, &paths)?,
+            None => diff_spans(root, base, &[])?,
+        };
+        return Ok((spans, status));
     };
-    let renames = &status.as_ref().unwrap_or(&snapshot.status).renames;
     let mut paths = vec![Pathspec::File(edited)];
-    paths.extend(renames.get(edited).map(|old| Pathspec::File(old)));
+    paths.extend(names.renames.get(edited).map(|old| Pathspec::File(old)));
     Ok((diff_spans(root, base, &paths)?, status))
 }
 
+/// Estimated command-line byte cost of one pathspec argument (`:(literal)` /
+/// `:(glob)` prefix, path bytes, quotes, and separating space).
+fn pathspec_bytes(spec: Pathspec<'_>) -> usize {
+    match spec {
+        Pathspec::File(path) => ":(literal)".len() + path.as_os_str().len() + 3,
+        Pathspec::RepoConfigs => ":(glob)**/.pickcheck.json".len() + 3,
+    }
+}
+
+/// The pathspecs for `Stop`'s hunk diff: every changed post-image that the
+/// session recorded (or whose rename source it recorded), plus each rename
+/// source so `--find-renames` stays exact. Returns `None` when the list
+/// exceeds `MAX_STOP_PATHSPECS` or `MAX_PATHSPEC_BYTES`, widening the diff to
+/// the whole tree.
+fn stop_diff_paths<'a>(session: &Session, names: &'a DiffStatus) -> Option<Vec<Pathspec<'a>>> {
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    let mut bytes = 0usize;
+    for path in &names.post_images {
+        let rename_source = names.renames.get(path);
+        let kept = session.contains(path) || rename_source.is_some_and(|old| session.contains(old));
+        if !kept {
+            continue;
+        }
+        for candidate in std::iter::once(path).chain(rename_source) {
+            if !seen.insert(candidate.as_path()) {
+                continue;
+            }
+            let spec = Pathspec::File(candidate);
+            bytes += pathspec_bytes(spec);
+            if paths.len() >= MAX_STOP_PATHSPECS || bytes > MAX_PATHSPEC_BYTES {
+                return None;
+            }
+            paths.push(spec);
+        }
+    }
+    Some(paths)
+}
+
 /// The edited file, the recorded files that no longer exist, among which a
-/// rename source would be, and the repository configs. Too many sources
-/// widen the diff to the whole tree.
+/// rename source would be, and the repository configs. Too many sources or too
+/// many pathspec bytes widen the diff to the whole tree, stopping the lookup
+/// as soon as either cap is reached.
 fn rename_candidates<'a>(root: &Path, session: &'a Session, edited: &'a Path) -> Vec<Pathspec<'a>> {
-    let gone = session
-        .files()
-        .filter(|path| fs::symlink_metadata(root.join(path)).is_err())
-        .map(|path| Pathspec::File(path))
-        .collect::<Vec<_>>();
-    if gone.len() > MAX_RENAME_SOURCES {
+    rename_candidates_with(session.files(), edited, |path| {
+        fs::symlink_metadata(root.join(path)).is_ok()
+    })
+}
+
+fn rename_candidates_with<'a>(
+    files: impl IntoIterator<Item = &'a PathBuf>,
+    edited: &'a Path,
+    mut exists: impl FnMut(&Path) -> bool,
+) -> Vec<Pathspec<'a>> {
+    let edited_spec = Pathspec::File(edited);
+    let mut paths = vec![edited_spec, Pathspec::RepoConfigs];
+    let mut bytes = pathspec_bytes(edited_spec) + pathspec_bytes(Pathspec::RepoConfigs);
+    if bytes > MAX_PATHSPEC_BYTES {
         return Vec::new();
     }
-    let mut paths = vec![Pathspec::File(edited), Pathspec::RepoConfigs];
-    paths.extend(gone);
+    let mut gone = 0usize;
+    for path in files {
+        if path == edited || exists(path) {
+            continue;
+        }
+        gone += 1;
+        let spec = Pathspec::File(path);
+        bytes += pathspec_bytes(spec);
+        if gone > MAX_RENAME_SOURCES || bytes > MAX_PATHSPEC_BYTES {
+            return Vec::new();
+        }
+        paths.push(spec);
+    }
     paths
 }
 
@@ -847,9 +918,33 @@ pub(crate) fn sanitized_session_id(session_id: &str) -> String {
         .take(128)
         .collect();
     if sanitized.is_empty() {
-        "unkeyed".to_owned()
-    } else {
-        sanitized
+        return "unkeyed".to_owned();
+    }
+    let stem = sanitized.split('.').next().unwrap_or("");
+    if is_windows_reserved_device(stem) {
+        let mut prefixed = format!("_{sanitized}");
+        prefixed.truncate(128);
+        return prefixed;
+    }
+    sanitized
+}
+
+/// Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+/// `LPT1`..`LPT9`, case-insensitive) cannot be the stem of a state file name.
+fn is_windows_reserved_device(stem: &str) -> bool {
+    match stem.len() {
+        3 => {
+            stem.eq_ignore_ascii_case("CON")
+                || stem.eq_ignore_ascii_case("PRN")
+                || stem.eq_ignore_ascii_case("AUX")
+                || stem.eq_ignore_ascii_case("NUL")
+        }
+        4 => {
+            let (prefix, digit) = stem.split_at(3);
+            (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+                && matches!(digit.as_bytes(), [b'1'..=b'9'])
+        }
+        _ => false,
     }
 }
 
@@ -983,9 +1078,74 @@ mod tests {
     }
 
     #[test]
-    fn session_ids_are_sanitized_and_bounded() {
+    fn session_ids_are_sanitized_bounded_and_never_windows_devices() {
         assert_eq!(sanitized_session_id("agent/a:b"), "agent_a_b");
         assert_eq!(sanitized_session_id(""), "unkeyed");
         assert_eq!(sanitized_session_id(&"x".repeat(200)).len(), 128);
+        for reserved in [
+            "CON", "con", "PRN", "AUX", "NUL", "COM1", "com9", "LPT1", "lpt9", "CON.extra",
+            "nul.1",
+        ] {
+            let clean = sanitized_session_id(reserved);
+            assert!(clean.starts_with('_'), "{reserved} -> {clean}");
+            // Must stay idempotent so `session::state_key` recognizes it.
+            assert_eq!(sanitized_session_id(&clean), clean);
+        }
+        let long_reserved = format!("CON.{}", "a".repeat(124));
+        let clean = sanitized_session_id(&long_reserved);
+        assert_eq!(clean.len(), 128);
+        assert!(clean.starts_with("_CON."));
+        assert_eq!(sanitized_session_id(&clean), clean);
+        assert_eq!(sanitized_session_id("COM0"), "COM0");
+        assert_eq!(sanitized_session_id("CONSOLE"), "CONSOLE");
+    }
+
+    #[test]
+    fn rename_candidates_stop_at_count_and_byte_caps() {
+        let many: Vec<PathBuf> = (0..200)
+            .map(|index| PathBuf::from(format!("gone{index}.js")))
+            .collect();
+        let mut stats = 0usize;
+        let result = rename_candidates_with(&many, Path::new("a.js"), |_| {
+            stats += 1;
+            false
+        });
+        assert!(result.is_empty());
+        assert_eq!(stats, MAX_RENAME_SOURCES + 1);
+
+        let long_segment = "d".repeat(400);
+        let long_paths: Vec<PathBuf> = (0..60)
+            .map(|index| PathBuf::from(format!("{long_segment}/gone{index}.js")))
+            .collect();
+        let mut long_stats = 0usize;
+        let wide = rename_candidates_with(&long_paths, Path::new("a.js"), |_| {
+            long_stats += 1;
+            false
+        });
+        assert!(wide.is_empty());
+        assert!(long_stats < long_paths.len(), "stopped at {long_stats}");
+    }
+
+    #[test]
+    fn stop_diff_paths_caps_by_count_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut session = Session::open(
+            root,
+            "cap",
+            root,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .unwrap();
+        let long_segment = "p".repeat(400);
+        let paths: Vec<PathBuf> = (0..50)
+            .map(|index| PathBuf::from(format!("{long_segment}/f{index}.js")))
+            .collect();
+        session.record(&paths).unwrap();
+        let status = DiffStatus {
+            post_images: paths,
+            ..DiffStatus::default()
+        };
+        assert!(stop_diff_paths(&session, &status).is_none());
     }
 }
