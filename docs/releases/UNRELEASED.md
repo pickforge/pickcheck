@@ -28,6 +28,13 @@
   `while`/`do-while`, `switch` statements and expressions (excluding `default`),
   `try`/`try`-with-resources/`catch`, ternaries, labeled `break`/`continue`,
   and `&&`/`||` sequences, with `languages.java.limits` overrides (#55).
+- Added C# (`.cs`) language support using `tree-sitter-c-sharp` 0.24.0,
+  covering concrete methods, constructors, destructors, operators, local
+  functions, property/indexer accessors and expression-bodied members, lambdas,
+  anonymous methods, `if`/`else if`/`else`, `for`/`foreach`/`while`/`do`,
+  `switch` statements and expressions (excluding `default` and unguarded `_`),
+  `try`/`catch`, ternaries, `goto`, and `&&`/`||`/`??`/`??=` sequences, with
+  `languages.csharp.limits` overrides (#55).
 
 ## Validation
 

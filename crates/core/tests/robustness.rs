@@ -203,7 +203,7 @@ fn fixture_sources() -> Vec<PathBuf> {
         .filter(|path| Language::from_path(path).is_some())
         .collect();
     sources.sort();
-    assert_eq!(sources.len(), 12, "one fixture per language, including TSX");
+    assert_eq!(sources.len(), 13, "one fixture per language, including TSX");
     sources
 }
 

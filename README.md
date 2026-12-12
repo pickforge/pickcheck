@@ -6,7 +6,7 @@
 
 A complexity gate for coding agents. PickCheck measures every function an agent
 changes with tree-sitter, for JavaScript, TypeScript, TSX, Svelte, Dart, Rust,
-Python, Go, Shell, Kotlin, Swift, and Java, without external linters. Its hooks block completion while a
+Python, Go, Shell, Kotlin, Swift, Java, and C#, without external linters. Its hooks block completion while a
 changed function exceeds its limits, up to a configured retry cap.
 
 Pickforge lets agents run and test apps. PickCheck checks the complexity of the

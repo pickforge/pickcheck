@@ -23,6 +23,7 @@ pub enum Language {
     Kotlin = 9,
     Swift = 10,
     Java = 11,
+    CSharp = 12,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -896,8 +897,20 @@ fn is_bodyless_declaration(
     parent: Option<Node<'_>>,
     language: Language,
 ) -> bool {
+    if language
+        .def()
+        .body_field_required_kinds
+        .contains(&node.kind())
+    {
+        return node.child_by_field_name("body").is_none();
+    }
     match node.kind() {
         "init_declaration" => return node.child_by_field_name("body").is_none(),
+        "property_declaration" | "indexer_declaration" => {
+            return node
+                .child_by_field_name("value")
+                .is_none_or(|value| value.kind() != "arrow_expression_clause");
+        }
         "subscript_declaration" => {
             return named_child_of_kinds(node, &["computed_property"])
                 .is_none_or(has_swift_accessors);
@@ -1011,6 +1024,12 @@ pub(crate) fn visit_unit_parts<'tree>(
         visit(inner.child_by_field_name("body").unwrap_or(inner));
         visit_redirects(inner, &mut visit);
         visit_redirects(node, &mut visit);
+        return;
+    }
+    if matches!(node.kind(), "property_declaration" | "indexer_declaration")
+        && let Some(value) = node.child_by_field_name("value")
+    {
+        visit(value);
         return;
     }
     if let Some(body_kind) = required_body_kind(language, node.kind()) {
@@ -1162,7 +1181,7 @@ fn is_default_arm(node: Node<'_>, wildcard_text: &str, source: &str) -> bool {
         wildcard
             && !node
                 .children(&mut cursor)
-                .any(|child| node_text(child, source) == "when")
+                .any(|child| child.kind() == "when_clause" || node_text(child, source) == "when")
     })
 }
 
@@ -1193,11 +1212,11 @@ fn function_name(
     }
     let mut child = node;
     for &item in ancestors.iter().rev() {
-        if is_function(language, item.kind()) {
-            break;
-        }
         if let Some(name) = binding_name(item, child, source) {
             return name;
+        }
+        if is_function(language, item.kind()) {
+            break;
         }
         if !binding_wrapper(item.kind()) {
             break;
@@ -1213,7 +1232,10 @@ fn fixed_unit_name(kind: &str) -> Option<&'static str> {
         "anonymous_initializer" => Some("init"),
         "static_initializer" => Some("static"),
         "deinit_declaration" => Some("deinit"),
+        "destructor_declaration" => Some("destructor"),
         "subscript_declaration" => Some("subscript"),
+        "indexer_declaration" => Some("this"),
+        "operator_declaration" | "conversion_operator_declaration" => Some("operator"),
         "getter" | "computed_getter" => Some("get"),
         "setter" | "computed_setter" => Some("set"),
         "computed_modify" => Some("modify"),
@@ -1356,7 +1378,11 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
         "short_var_declaration" => ("left", "right"),
         _ => return None,
     };
-    let assigned = node.child_by_field_name(value_field)?;
+    let assigned = node.child_by_field_name(value_field).or_else(|| {
+        (node.kind() == "variable_declarator")
+            .then(|| child_after_token(node, "="))
+            .flatten()
+    })?;
     if assigned.id() != value.id() {
         return None;
     }
@@ -1420,9 +1446,20 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     }
     if matches!(
         node.kind(),
-        "static_initializer" | "compact_constructor_declaration"
+        "static_initializer"
+            | "compact_constructor_declaration"
+            | "accessor_declaration"
+            | "property_declaration"
     ) {
         return 0;
+    }
+    if node.kind() == "anonymous_method_expression"
+        && node.child_by_field_name("parameters").is_none()
+    {
+        return 0;
+    }
+    if language == Language::CSharp && node.kind() == "lambda_expression" {
+        return csharp_lambda_parameter_count(node, def, source);
     }
     let params = node
         .child_by_field_name("parameters")
@@ -1434,19 +1471,49 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
                 && named_child_of_kinds(node, &["parameter_with_optional_type"]).is_some());
         return usize::from(single);
     };
-    if params.kind() == "identifier" {
+    if matches!(params.kind(), "identifier" | "implicit_parameter") {
         return 1;
     }
+    count_param_items(params, def, language, source)
+}
+
+fn csharp_lambda_parameter_count(node: Node<'_>, def: &LanguageDef, source: &str) -> usize {
+    let mut cursor = node.walk();
+    let mut implicit = 0;
+    for child in node.children_by_field_name("parameters", &mut cursor) {
+        if child.kind() == "parameter_list" {
+            return count_param_items(child, def, Language::CSharp, source);
+        }
+        if child.kind() == "implicit_parameter" {
+            implicit += 1;
+        }
+    }
+    implicit
+}
+
+fn count_param_items(
+    params: Node<'_>,
+    def: &LanguageDef,
+    language: Language,
+    source: &str,
+) -> usize {
     let mut cursor = params.walk();
     let children: Vec<_> = params.named_children(&mut cursor).collect();
     if !def.param_item_kinds.is_empty() {
-        return children
+        let mut count = children
             .iter()
             .filter(|child| {
                 def.param_item_kinds.contains(&child.kind())
                     && !receiver_parameter(**child, language, source)
             })
             .count();
+        if matches!(params.kind(), "parameter_list" | "bracketed_parameter_list") {
+            let mut name_cursor = params.walk();
+            count += params
+                .children_by_field_name("name", &mut name_cursor)
+                .count();
+        }
+        return count;
     }
     let multi = def.multi_name_param_kinds;
     if !multi.is_empty() {
@@ -1499,7 +1566,7 @@ fn multi_name_parameter_count(node: Node<'_>, kinds: &[&str]) -> usize {
 }
 
 fn receiver_parameter(node: Node<'_>, language: Language, source: &str) -> bool {
-    if language == Language::Java {
+    if matches!(language, Language::Java | Language::CSharp) {
         return node.kind() == "receiver_parameter";
     }
     let text = node_text(node, source).trim();
@@ -2162,6 +2229,7 @@ mod tests {
                 "kotlin",
                 "swift",
                 "java",
+                "csharp",
                 "svelte",
             ]
         );
@@ -2794,6 +2862,79 @@ class Box {
                 ("pair", 1, 0, 0, 2, 0),
                 ("selfNamed", 1, 0, 0, 7, 0),
                 ("empty", 1, 0, 0, 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn csharp_accessors_indexers_switch_expressions_and_params_arrays() {
+        let source = r#"
+public interface IBase {
+    void SkipMe(int a);
+}
+public class Grid : IBase {
+    public int AutoProp { get; set; } = 0;
+    public System.Func<int, int> Handler { get; } = x => x > 0 ? x : 0;
+    public int ExprProp => true ? 1 : 0;
+    public int GetterWithLocal {
+        get {
+            int Local(int a, int b, int c, int d, int e, int f, int g) => a;
+            return Local(1, 2, 3, 4, 5, 6, 7);
+        }
+    }
+    public int this[int row, /* note */ params int[] rest] => row > 0 ? row : rest.Length;
+    public int WithDefault(int a = true ? 1 : 0, /* note */ params int[] rest) => a + rest.Length;
+    public void SkipMe(int a) {}
+    public int SwitchGuard(int x, bool flag) => x switch {
+        1 => 10,
+        _ when flag => 20,
+        _ => 0,
+    };
+    public void Lambdas() {
+        System.Func<int, int> single = x => x + 1;
+        RefSeven implicitSeven = (ref a, ref b, ref c, ref d, ref e, ref f, ref g) => a;
+        MixedOut mixedMod = (x, out y) => { y = x; };
+        var selfNamed = (int self, int b, int c, int d, int e, int f, int g) => self;
+        System.Action bareDel = delegate {
+            System.Func<int, int, int> inner = (a, b) => a + b;
+        };
+        System.Func<int, int> del = delegate(int y) { return y; };
+    }
+}
+"#;
+        let units = parse_source(Language::CSharp, source).unwrap().functions;
+        let summary: Vec<_> = units
+            .iter()
+            .map(|u| {
+                (
+                    u.function.as_str(),
+                    u.complexity,
+                    u.cognitive,
+                    u.depth,
+                    u.params,
+                    u.bool_ops,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Handler", 2, 1, 0, 1, 0),
+                ("Grid.ExprProp", 2, 1, 0, 0, 0),
+                ("Grid.get", 1, 0, 0, 0, 0),
+                ("Local", 1, 0, 0, 7, 0),
+                ("Grid.this", 2, 1, 0, 2, 0),
+                ("Grid.WithDefault", 1, 0, 0, 2, 0),
+                ("Grid.SkipMe", 1, 0, 0, 1, 0),
+                ("Grid.SwitchGuard", 3, 1, 1, 2, 0),
+                ("Grid.Lambdas", 1, 0, 0, 0, 0),
+                ("single", 1, 0, 0, 1, 0),
+                ("implicitSeven", 1, 0, 0, 7, 0),
+                ("mixedMod", 1, 0, 0, 2, 0),
+                ("selfNamed", 1, 0, 0, 7, 0),
+                ("bareDel", 1, 0, 0, 0, 0),
+                ("inner", 1, 0, 0, 2, 0),
+                ("del", 1, 0, 0, 1, 0),
             ]
         );
     }
