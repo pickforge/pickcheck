@@ -325,7 +325,7 @@ impl Walk<'_, '_> {
             }
             _ => {}
         }
-        let inner = if alternative.kind() == "else_clause" {
+        let inner = if matches!(alternative.kind(), "else_clause" | "control_structure_body") {
             first_code_child(alternative)
         } else {
             Some(alternative)
@@ -396,11 +396,21 @@ fn classify_special_kind(
         return Some(Kind::Flat(label));
     }
     if let Some((_, jump_label)) = def.cognitive_labeled_jumps.iter().find(|(k, _)| *k == kind) {
-        let labeled = match jump_label {
-            JumpLabel::Field(field) => node.child_by_field_name(field).is_some(),
-            JumpLabel::NamedChild(child_kind) => has_named_child(node, child_kind),
+        return match jump_label {
+            JumpLabel::Field(field) => labeled_jump(node, node.child_by_field_name(field).is_some()),
+            JumpLabel::NamedChild(child_kind) => {
+                labeled_jump(node, has_named_child(node, child_kind))
+            }
+            JumpLabel::BreakContinueTokens => anonymous_child(node, &["break@", "continue@"])
+                .map(|tok| {
+                    let construct = if tok.kind() == "break@" {
+                        "labeled break"
+                    } else {
+                        "labeled continue"
+                    };
+                    Kind::Flat(construct)
+                }),
         };
-        return labeled_jump(node, labeled);
     }
     classify_sequence_kind(def, node, source)
 }
@@ -431,7 +441,7 @@ fn classify_sequence_kind(def: &LanguageDef, node: Node<'_>, source: &str) -> Op
 /// or else its first anonymous operator token (Dart, the Rust `let_chain`).
 fn operator_token(node: Node<'_>) -> Node<'_> {
     node.child_by_field_name("operator")
-        .or_else(|| anonymous_child(node, &["&&", "||", "??", "&&=", "||=", "??="]))
+        .or_else(|| anonymous_child(node, &["&&", "||", "??", "?:", "&&=", "||=", "??="]))
         .unwrap_or(node)
 }
 
@@ -482,6 +492,7 @@ fn sequence_label(operator: &str) -> &'static str {
         "&&" => "sequence &&",
         "||" => "sequence ||",
         "??" => "sequence ??",
+        "?:" => "sequence ?:",
         "and" => "sequence and",
         "or" => "sequence or",
         "-a" => "sequence -a",

@@ -1853,18 +1853,18 @@ fn reserved_windows_device_session_ids_use_safe_state_files() {
 fn session_notes_ignore_an_unwritable_stderr() {
     let (dir, state) = repo(&[("a.js", &simple("a"))]);
     let root = dir.path();
-    fs::write(root.join("note.kt"), "fun f() = 1\n").unwrap();
+    fs::write(root.join("note.zig"), "pub fn f() void {}\n").unwrap();
     fs::write(root.join("b.js"), violating("b", 16)).unwrap();
     let broken = state.path().join("file");
     fs::write(&broken, "").unwrap();
     let bash = json!({"hook_event_name":"PostToolUse", "session_id":"full", "cwd":root,
         "tool_name":"Bash", "tool_input":{"command":"true"}});
     let stop = json!({"hook_event_name":"Stop", "session_id":"full", "cwd":root});
-    let note = "note: UNVERIFIED note.kt  no grammar for .kt\n";
+    let note = "note: UNVERIFIED note.zig  no grammar for .zig\n";
     let unavailable = "note: hook session state unavailable, the hook runs without a session: ";
     let inputs = [
         bash,
-        edit_input(root, "full", &root.join("note.kt")),
+        edit_input(root, "full", &root.join("note.zig")),
         edit_input(root, "full", &root.join("b.js")),
         stop,
     ];

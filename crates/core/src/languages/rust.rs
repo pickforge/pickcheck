@@ -25,7 +25,7 @@ pub(super) const DEF: LanguageDef = LanguageDef {
     ],
     non_default_arm_kinds: &["match_arm"],
     default_arm_wildcard: Some("_"),
-    alternative_field_decisions: &["let_declaration"],
+    field_decisions: &[("let_declaration", "alternative")],
     decision_operator_nodes: &[("binary_expression", &["&&", "||"])],
     bool_op_operator_nodes: &[("binary_expression", &["&&", "||"])],
     token_chain_kinds: &[("let_chain", "&&")],

@@ -2577,9 +2577,32 @@
             "params": 0,
             "widget_depth": 28
           }
+        },
+        "kotlin": {
+          "digest": "cbf29ce484222325",
+          "files": 1,
+          "functions": 0,
+          "histograms": {
+            "bool_ops": {},
+            "cognitive": {},
+            "complexity": {},
+            "depth": {},
+            "lines": {},
+            "params": {},
+            "widget_depth": {}
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 23
+      "unverified": 22
     },
     "gin": {
       "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",

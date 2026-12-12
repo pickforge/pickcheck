@@ -71,7 +71,7 @@ fn reports_without_a_ceiling_and_skips_ignored_and_unsupported_files() {
     write_lines(&root.join("src/main.rs"), 8);
     write_lines(&root.join("src/app.test.ts"), 4);
     write_lines(&root.join("README.md"), 50);
-    write_lines(&root.join("src/Foo.kt"), 50);
+    write_lines(&root.join("src/Foo.zig"), 50);
     write_lines(&root.join("dist/bundle.js"), 50);
     write_lines(&root.join("vendor/skip.rs"), 50);
     fs::write(

@@ -55,10 +55,10 @@ Each of the following adds 1:
 
 - `if`, `else if` / `elif` (a bare `else` adds 0)
 - every loop: `for`, `for-in/of`, `while`, `do-while`, Rust `loop` and `while let`, Python comprehension `for`
-- every non-default `case`/arm in `switch` / `match` / Go `select` / Shell `case`; `default`, `_`, `*`, and bare `else` arms add 0
+- every non-default `case`/arm in `switch` / `match` / Go `select` / Shell `case` / Kotlin `when`; `default`, `_`, `*`, and bare `else` arms add 0
 - every `catch` / `except` clause (a `finally` adds 0)
 - every conditional expression: ternary `a ? b : c`, Python `x if c else y`, comprehension `if` filter
-- every short-circuit boolean operator: `&&`, `||`, `??`, Python `and`/`or`, Shell `test` `-a`/`-o`, and the assignment forms `&&=`, `||=`, `??=`
+- every short-circuit boolean operator: `&&`, `||`, `??`, Kotlin `?:`, Python `and`/`or`, Shell `test` `-a`/`-o`, and the assignment forms `&&=`, `||=`, `??=`
 - Rust `if let`, `let … else` (counted as an `if`)
 
 Not counted: optional chaining `?.`, Rust `?`, null assertions, `finally`,
@@ -81,7 +81,7 @@ contain one opaque five-clause condition; cyclomatic spreads those operators
 across the whole function, this metric does not.
 
 A *boolean chain root* is a short-circuit boolean operator node (the same
-operators the decision-point rules list: `&&`, `||`, `??`, Python `and`/`or`,
+operators the decision-point rules list: `&&`, `||`, `??`, Kotlin `?:`, Python `and`/`or`,
 Shell `test` `-a`/`-o`, and the assignment forms `&&=`, `||=`, `??=`) whose parent is not itself one of
 those operators. For each chain root, count every short-circuit boolean operator
 in its subtree, not descending into nested function or closure bodies or into
@@ -215,7 +215,7 @@ plain `else`: flat 1, with its statement at the chain's level + 1. An unbraced
 structural at the chain's level + 1, never an `else if`.
 
 Boolean sequences. The operators are the ones `bool_ops` counts: `&&`, `||`,
-`??`, Python `and` / `or`, Shell `test` `-a` / `-o`, and the assignment forms `&&=`, `||=`, `??=`. A
+`??`, Kotlin `?:`, Python `and` / `or`, Shell `test` `-a` / `-o`, and the assignment forms `&&=`, `||=`, `??=`. A
 binary short-circuit operator node adds 1 unless its nearest ancestor, looking
 through `parenthesized_expression` nodes only, is a binary short-circuit
 operator node with the same operator. A run of like operators therefore costs 1
@@ -316,6 +316,17 @@ Shell:
 | else if / else | `elif_clause` / `else_clause` |
 | sequence | `list` with `&&`, `\|\|`; `binary_expression` with `&&`, `\|\|`, `-a`, `-o` |
 
+Kotlin:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_expression`, `for_statement`, `while_statement`, `do_while_statement`, `when_expression`, `catch_block` |
+| header | `condition` of `if_expression`; children other than `control_structure_body` of `for_statement`, `while_statement`, `do_while_statement`; `when_subject` of `when_expression`; children other than `statements` of `catch_block` |
+| else if / else | `if_expression` inside the `alternative` `control_structure_body` of an `if_expression` / any other `alternative` there |
+| labeled jump | `jump_expression` with `break@` or `continue@` (`return@` adds 0) |
+| sequence | `conjunction_expression` (`&&`), `disjunction_expression` (`\|\|`), `elvis_expression` (`?:`) |
+| guard, adds 0 | `guard_condition` inside `when_entry` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -406,13 +417,13 @@ considered and dropped: at 40 it would fail only two functions that pass
 Functions are: function declarations, methods, constructors, getters/setters,
 arrow functions, closures/lambdas, Python `def`/`async def`, Rust `fn` and
 closures, Go `func` and function literals, Dart functions/methods/closures,
-Shell function definitions.
+Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas.
 
 Names:
 
 - named function/method → `name`; methods → `Type.name` when the type is known.
   The type is the enclosing class, Dart mixin, extension, or extension type,
-  Python class, Rust `impl` target, or Go receiver
+  Python class, Rust `impl` target, Go receiver, or Kotlin class/object/companion object
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -435,6 +446,7 @@ are included in the parent's `lines`.
 | Python | `.py .pyi` | tree-sitter-python |
 | Go | `.go` | tree-sitter-go |
 | Shell | `.sh .bash` | tree-sitter-bash |
+| Kotlin | `.kt .kts` | tree-sitter-kotlin-sg |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -544,6 +556,19 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   bodies; bare `for`, `while`, `until`, or `case` bodies without enclosing
   `{ ... }` or `( ... )` do not produce a `function_definition` node and are
   not measured.
+- Kotlin: measures concrete `function_declaration`, `secondary_constructor`
+  (with a `{ ... }` body), `anonymous_initializer` (`init`), `getter` and
+  `setter` (with bodies), `anonymous_function`, and `lambda_literal` units;
+  bodyless abstract/interface signatures, modifier-only accessors (`private
+  set`), and bodyless delegating constructors are skipped. `when_entry` arms
+  count for `complexity` when they carry a `when_condition` (`else` adds 0);
+  Kotlin 2.1 `guard_condition` clauses add 0 themselves while scoring any
+  boolean operators inside them. Elvis `?:` counts as a short-circuit operator;
+  safe calls `?.` and not-null assertions `!!` do not. `if_expression`,
+  `when_expression`, and `try_expression` break a `bool_ops` chain just like
+  conditional expressions in other languages. Default parameter values are
+  excluded from the function body walk. Labeled `break@label` and
+  `continue@label` add 1 to `cognitive`; labeled `return@label` adds 0.
 
 ## CLI
 
@@ -620,7 +645,7 @@ pickcheck --version
 ```
 FAIL src/auth.ts:42 authenticate  complexity 18 > 15
 FAIL src/auth.ts:42 authenticate  depth 5 > 4
-UNVERIFIED src/Foo.kt  no grammar for .kt
+UNVERIFIED src/Foo.zig  no grammar for .zig
 ```
 
   When at least one listed violation has metric `cognitive`, the detailed
@@ -640,7 +665,7 @@ FAIL 2 changed files, 3 functions, 4 violations
 UNVERIFIED 1 changed file
 FAIL src/auth.ts  2 functions, 3 violations
 FAIL src/order.ts  1 function, 1 violation
-UNVERIFIED src/Foo.kt  no grammar for .kt
+UNVERIFIED src/Foo.zig  no grammar for .zig
 DETAILS pickcheck check --changed --verbose <file>
 ```
 
@@ -659,7 +684,7 @@ DETAILS pickcheck check --changed --verbose <file>
     {"file": "src/auth.ts", "line": 42, "function": "authenticate",
      "metric": "complexity", "value": 18, "limit": 15}
   ],
-  "unverified": [{"file": "src/Foo.kt", "reason": "no grammar for .kt"}]
+  "unverified": [{"file": "src/Foo.zig", "reason": "no grammar for .zig"}]
 }
 ```
 
@@ -700,7 +725,7 @@ DETAILS pickcheck check --changed --verbose <file>
   `--fail-on`, only violations whose status is in the fail set count (see
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
-  line, or that has a known source-code extension with no grammar (`.kt .java
+  line, or that has a known source-code extension with no grammar (`.java
   .c .cc .cpp .h .hpp .cs .swift .rb .php .scala .lua .zig .m .mm .ex .exs .hs
   .clj .pl .r`), or that cannot be decoded as UTF-8, or that has a
   unit the scan left out. Non-source files found while walking a directory
@@ -903,8 +928,8 @@ Constructs are a fixed vocabulary chosen from node kinds (see Rule tables):
 `select`, `catch`, `ternary`, `let else`, `comprehension for`,
 `comprehension if`, `labeled break`, `labeled continue`, `goto`, `sequence`
 followed by its operator (`sequence &&`, `sequence ||`, `sequence ??`,
-`sequence and`, `sequence or`, `sequence -a`, `sequence -o`, `sequence &&=`,
-`sequence ||=`, `sequence ??=`), and for Svelte templates `{#if}`, `{:else if}`, `{:else}`,
+`sequence ?:`, `sequence and`, `sequence or`, `sequence -a`, `sequence -o`,
+`sequence &&=`, `sequence ||=`, `sequence ??=`), and for Svelte templates `{#if}`, `{:else if}`, `{:else}`,
 `{#each}`, `{#await}`. Every catch handler, including a Dart `on T` block and
 a Python `except`, is `catch`; every conditional expression is `ternary`; a
 Dart collection `if` / `for` is `if` / `for`.
@@ -1570,7 +1595,7 @@ over the same range, which lists deletions, pure renames, and empty files that
 have no hunks, and never quotes a path.
 
 `languages.<name>.limits` overrides limits for one language (`javascript`,
-`typescript`, `svelte`, `dart`, `rust`, `python`, `go`, `shell`). Unknown keys → exit 2
+`typescript`, `svelte`, `dart`, `rust`, `python`, `go`, `shell`, `kotlin`). Unknown keys → exit 2
 with the key named. A value of the wrong type → exit 2 naming the key and the
 config file. Any limit, global or per language, accepts `null` to turn
 that check off; a later layer can turn it back on with a number, and a language
@@ -1599,7 +1624,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A

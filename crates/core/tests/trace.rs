@@ -167,6 +167,15 @@ fn a_sequence_sits_at_its_operator() {
             (5, 24, "sequence -o"),
         ]
     );
+    let kotlin = "fun f(a: Boolean?, b: Boolean, c: Boolean): Boolean {\n    return (a ?:\n        b) &&\n        c || false\n}\n";
+    assert_eq!(
+        positions(Language::Kotlin, kotlin),
+        [
+            (2, 15, "sequence ?:"),
+            (3, 12, "sequence &&"),
+            (4, 11, "sequence ||"),
+        ]
+    );
 }
 
 #[test]
@@ -200,5 +209,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Shell, shell),
         [(2, 3, "if"), (4, 3, "else if"), (6, 3, "else")]
+    );
+    let kotlin = "fun f(a: Boolean, b: Boolean): Int {\n    return if (a) {\n        1\n    } else if (b) {\n        2\n    } else {\n        3\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Kotlin, kotlin),
+        [(2, 12, "if"), (4, 7, "else if"), (6, 7, "else")]
     );
 }

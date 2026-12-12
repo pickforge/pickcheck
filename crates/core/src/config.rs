@@ -917,7 +917,7 @@ mod tests {
         let path = dir.path().join("config.json");
         fs::write(
             &path,
-            r#"{"limits":{"bool_ops":2},"languages":{"dart":{"limits":{"widget_depth":5,"cognitive":9}},"shell":{"limits":{"cognitive":12}}}}"#,
+            r#"{"limits":{"bool_ops":2},"languages":{"dart":{"limits":{"widget_depth":5,"cognitive":9}},"shell":{"limits":{"cognitive":12}},"kotlin":{"limits":{"cognitive":11}}}}"#,
         )
         .unwrap();
         let config = load_config(dir.path(), Some(&path)).unwrap().config;
@@ -927,6 +927,8 @@ mod tests {
         assert_eq!(config.limits_for("dart").cognitive, Some(9));
         assert_eq!(config.limits_for("shell").cognitive, Some(12));
         assert_eq!(config.limits_for("shell").bool_ops, Some(2));
+        assert_eq!(config.limits_for("kotlin").cognitive, Some(11));
+        assert_eq!(config.limits_for("kotlin").bool_ops, Some(2));
         assert_eq!(config.limits_for("javascript").cognitive, Some(15));
     }
 

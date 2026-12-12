@@ -544,18 +544,18 @@ fn changed_config_is_noted_in_text_and_json_reports() {
 #[test]
 fn changed_ignored_paths_are_filtered_before_language_lookup() {
     let dir = tempfile::tempdir().unwrap();
-    for path in ["build/Bar.kt", "target/Foo.kt"] {
+    for path in ["build/Bar.zig", "target/Foo.zig"] {
         let file = dir.path().join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "fun clean() = 1\n").unwrap();
+        fs::write(file, "pub fn clean() void {}\n").unwrap();
     }
     git(dir.path(), &["init", "-q"]);
     git(dir.path(), &["config", "user.email", "test@example.com"]);
     git(dir.path(), &["config", "user.name", "Test"]);
-    git(dir.path(), &["add", "-f", "build/Bar.kt", "target/Foo.kt"]);
+    git(dir.path(), &["add", "-f", "build/Bar.zig", "target/Foo.zig"]);
     git(dir.path(), &["commit", "-qm", "initial"]);
-    fs::write(dir.path().join("build/Bar.kt"), "fun changed() = 2\n").unwrap();
-    fs::write(dir.path().join("target/Foo.kt"), "fun changed() = 2\n").unwrap();
+    fs::write(dir.path().join("build/Bar.zig"), "pub fn changed() void {}\n").unwrap();
+    fs::write(dir.path().join("target/Foo.zig"), "pub fn changed() void {}\n").unwrap();
 
     let output = command_output(dir.path(), &["check", "--changed"]);
     assert!(
@@ -620,7 +620,7 @@ fn stop_hook_reason_lists_unverified_files() {
     git(dir.path(), &["add", "bad.js"]);
     git(dir.path(), &["commit", "-qm", "initial"]);
     fs::write(&file, complex_function()).unwrap();
-    fs::write(dir.path().join("Foo.kt"), "fun changed() = 2\n").unwrap();
+    fs::write(dir.path().join("Foo.zig"), "pub fn changed() void {}\n").unwrap();
 
     let input = serde_json::json!({
         "hook_event_name":"Stop", "session_id":"unverified", "cwd":dir.path()
@@ -633,7 +633,7 @@ fn stop_hook_reason_lists_unverified_files() {
     let reason = value["reason"].as_str().unwrap();
     assert!(reason.contains("UNVERIFIED 1 changed file\n"), "{reason}");
     assert!(
-        reason.contains("UNVERIFIED Foo.kt  no grammar for .kt\n"),
+        reason.contains("UNVERIFIED Foo.zig  no grammar for .zig\n"),
         "{reason}"
     );
     assert!(reason.ends_with("Fix the listed files, then finish."));
@@ -867,16 +867,16 @@ fn closures_keep_an_owner_that_was_left_out() {
 fn hook_notes_ignore_an_unwritable_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("note.kt"), "fun f() {}\n").unwrap();
+    fs::write(dir.path().join("note.zig"), "pub fn f() void {}\n").unwrap();
     let input = serde_json::json!({
         "hook_event_name": "PostToolUse", "session_id": "full", "cwd": dir.path(),
-        "tool_name": "Edit", "tool_input": {"file_path": dir.path().join("note.kt")}
+        "tool_name": "Edit", "tool_input": {"file_path": dir.path().join("note.zig")}
     })
     .to_string();
     let writable = hook_output(state.path(), &input);
     assert_eq!(
         String::from_utf8_lossy(&writable.stderr),
-        "note: UNVERIFIED note.kt  no grammar for .kt\n"
+        "note: UNVERIFIED note.zig  no grammar for .zig\n"
     );
     let full = Path::new("/dev/full");
     let mut command = if full.exists() {
@@ -967,7 +967,7 @@ fn hooks_that_do_not_block_note_unverified_files() {
     }
 
     for index in 0..21 {
-        fs::write(root.join(format!("{index:02}.kt")), "fun f() = 1\n").unwrap();
+        fs::write(root.join(format!("{index:02}.zig")), "pub fn f() void {}\n").unwrap();
     }
     let stop = serde_json::json!({"hook_event_name": "Stop", "cwd": root}).to_string();
     let hook = hook_output(state.path(), &stop);
@@ -1961,7 +1961,7 @@ fn json_reports_use_forward_slashes_for_check_changed_and_base() {
     git(root, &["checkout", "-qb", "feature"]);
 
     fs::write(nested.join("bad.js"), complex_function()).unwrap();
-    fs::write(nested.join("Foo.kt"), "fun foo() {}\n").unwrap();
+    fs::write(nested.join("Foo.zig"), "pub fn foo() void {}\n").unwrap();
 
     for args in [
         vec!["check", "--format", "json", "."],
@@ -1984,7 +1984,7 @@ fn json_reports_use_forward_slashes_for_check_changed_and_base() {
         let unverified = report["unverified"].as_array().unwrap();
         assert_eq!(unverified.len(), 1, "args={args:?} report={report}");
         assert_eq!(
-            unverified[0]["file"], "sub/nested/Foo.kt",
+            unverified[0]["file"], "sub/nested/Foo.zig",
             "args={args:?} {unverified:?}"
         );
     }

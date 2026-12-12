@@ -5,6 +5,7 @@
 mod dart;
 mod go;
 mod javascript;
+mod kotlin;
 mod python;
 mod rust;
 mod shell;
@@ -21,6 +22,8 @@ use crate::language::{GrammarInfo, Language};
 pub(crate) enum JumpLabel {
     Field(&'static str),
     NamedChild(&'static str),
+    /// Kotlin `jump_expression` uses anonymous `"break@"` / `"continue@"` tokens.
+    BreakContinueTokens,
 }
 
 /// How an unfielded child of a cognitive structural construct is classified as
@@ -56,6 +59,11 @@ pub(crate) struct LanguageDef {
     pub(crate) svelte_component: bool,
     pub(crate) widget_depth: bool,
     pub(crate) function_kinds: &'static [&'static str],
+    /// `(function_kind, body_child_kind)` pairs for grammars whose function
+    /// bodies are unfielded named children (Kotlin `function_body`/`block`).
+    /// Declarations matching a pair without that child (abstract/interface
+    /// signatures, modifier-only accessors) are skipped as bodyless.
+    pub(crate) body_child_kinds: &'static [(&'static str, &'static str)],
     pub(crate) method_kinds: &'static [&'static str],
     /// Function kinds that count as methods when enclosed by `type_owner_kinds`.
     pub(crate) method_in_type_kinds: &'static [&'static str],
@@ -68,6 +76,12 @@ pub(crate) struct LanguageDef {
     /// Parameter declaration kinds where one node can name multiple parameters
     /// sharing a type (Go `a, b int`).
     pub(crate) multi_name_param_kinds: &'static [&'static str],
+    /// Unfielded parameter-list child kinds for grammars without a `parameters`
+    /// field (Kotlin `function_value_parameters`, `lambda_parameters`).
+    pub(crate) param_list_kinds: &'static [&'static str],
+    /// When non-empty, only named children of a parameter list with these kinds
+    /// count as parameters (skipping modifiers and default value expressions).
+    pub(crate) param_item_kinds: &'static [&'static str],
     pub(crate) decision_kinds: &'static [&'static str],
     /// Match/switch arm kinds that count as decisions unless they are a bare
     /// wildcard default arm.
@@ -75,9 +89,12 @@ pub(crate) struct LanguageDef {
     /// Wildcard pattern text that marks a default arm in `non_default_arm_kinds`
     /// (`"_"` for Rust/Dart/Python, `"*"` for Shell).
     pub(crate) default_arm_wildcard: Option<&'static str>,
-    /// Node kinds that count as a cyclomatic decision when their `alternative`
-    /// field is present (Rust `let ... else`).
-    pub(crate) alternative_field_decisions: &'static [&'static str],
+    /// `(node_kind, field)` pairs that count as a cyclomatic decision when
+    /// `field` is present (Rust `let_declaration`/`alternative`).
+    pub(crate) field_decisions: &'static [(&'static str, &'static str)],
+    /// `(node_kind, child_kind)` pairs that count as a cyclomatic decision when
+    /// a named child of `child_kind` is present (Kotlin `when_entry`/`when_condition`).
+    pub(crate) child_kind_decisions: &'static [(&'static str, &'static str)],
     /// Wrapper node kind whose `body` field holds a function with attached
     /// redirects (Shell `redirected_statement` around `function_definition`).
     pub(crate) redirected_function_wrapper: Option<&'static str>,
@@ -92,6 +109,10 @@ pub(crate) struct LanguageDef {
     /// `(node_kind, operators)` pairs that count as boolean operators when
     /// their operator matches.
     pub(crate) bool_op_operator_nodes: &'static [(&'static str, &'static [&'static str])],
+    /// Expression kinds that break a `bool_ops` chain in addition to
+    /// `conditional_expression` / `ternary_expression` (Kotlin `if_expression`,
+    /// `when_expression`, `try_expression`).
+    pub(crate) bool_chain_boundary_kinds: &'static [&'static str],
     /// `(node_kind, token)` pairs whose anonymous `token` children each count
     /// for cyclomatic complexity and `bool_ops` (Rust `let_chain`).
     pub(crate) token_chain_kinds: &'static [(&'static str, &'static str)],
@@ -131,21 +152,26 @@ impl LanguageDef {
         svelte_component: false,
         widget_depth: false,
         function_kinds: &[],
+        body_child_kinds: &[],
         method_kinds: &[],
         method_in_type_kinds: &[],
         type_owner_kinds: &[],
         type_owner_field: None,
         receiver_method_field: None,
         multi_name_param_kinds: &[],
+        param_list_kinds: &[],
+        param_item_kinds: &[],
         decision_kinds: &[],
         non_default_arm_kinds: &[],
         default_arm_wildcard: None,
-        alternative_field_decisions: &[],
+        field_decisions: &[],
+        child_kind_decisions: &[],
         redirected_function_wrapper: None,
         try_handler_block: false,
         decision_operator_nodes: &[],
         bool_op_kinds: &[],
         bool_op_operator_nodes: &[],
+        bool_chain_boundary_kinds: &[],
         token_chain_kinds: &[],
         depth_kinds: &[],
         cognitive_if_kinds: &[],
@@ -166,7 +192,7 @@ impl LanguageDef {
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 9;
+pub(crate) const COUNT: usize = 10;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -178,6 +204,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &python::DEF,
     &go::DEF,
     &shell::DEF,
+    &kotlin::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -217,7 +244,8 @@ mod tests {
                 | Language::Rust
                 | Language::Python
                 | Language::Go
-                | Language::Shell => true,
+                | Language::Shell
+                | Language::Kotlin => true,
             };
             assert!(matched);
             for ext in def.extensions {
