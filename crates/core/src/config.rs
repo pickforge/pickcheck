@@ -795,15 +795,6 @@ fn validate_test_exempt(root: &Map<String, Value>, path: &Path) -> Result<()> {
 }
 
 fn validate_language_keys(root: &Map<String, Value>, path: &Path) -> Result<()> {
-    const LANGUAGES: &[&str] = &[
-        "javascript",
-        "typescript",
-        "svelte",
-        "dart",
-        "rust",
-        "python",
-        "go",
-    ];
     let Some(value) = root.get("languages") else {
         return Ok(());
     };
@@ -811,7 +802,7 @@ fn validate_language_keys(root: &Map<String, Value>, path: &Path) -> Result<()> 
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("languages in {} must be an object", path.display()))?;
     for (name, value) in languages {
-        if !LANGUAGES.contains(&name.as_str()) {
+        if !crate::languages::is_known_config_name(name) {
             bail!(
                 "unknown config key `languages.{name}` in {}",
                 path.display()

@@ -4,18 +4,21 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Language as TsLanguage, Node, Parser, Tree};
 
-use crate::cognitive::{self, Increment, Origin};
+use crate::{
+    cognitive::{self, Increment, Origin},
+    languages::{self, LanguageDef},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
-    JavaScript,
-    TypeScript,
-    Tsx,
-    Svelte,
-    Dart,
-    Rust,
-    Python,
-    Go,
+    JavaScript = 0,
+    TypeScript = 1,
+    Tsx = 2,
+    Svelte = 3,
+    Dart = 4,
+    Rust = 5,
+    Python = 6,
+    Go = 7,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -88,7 +91,7 @@ fn measure_cognitive(
     });
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct GrammarInfo {
     pub language: &'static str,
     pub grammar: &'static str,
@@ -96,145 +99,46 @@ pub struct GrammarInfo {
 }
 
 impl Language {
+    pub(crate) fn def(self) -> &'static LanguageDef {
+        languages::by_language(self)
+    }
+
     pub fn from_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
-            "ts" | "mts" | "cts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::Tsx),
-            "svelte" => Some(Self::Svelte),
-            "dart" => Some(Self::Dart),
-            "rs" => Some(Self::Rust),
-            "py" | "pyi" => Some(Self::Python),
-            "go" => Some(Self::Go),
-            _ => None,
-        }
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        languages::by_extension(&ext)
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            Self::JavaScript => "javascript",
-            Self::TypeScript | Self::Tsx => "typescript",
-            Self::Svelte => "svelte",
-            Self::Dart => "dart",
-            Self::Rust => "rust",
-            Self::Python => "python",
-            Self::Go => "go",
-        }
-    }
-
-    pub(crate) fn grammar_kind(self) -> Grammar {
-        match self {
-            Self::JavaScript | Self::Svelte => Grammar::JavaScript,
-            Self::TypeScript => Grammar::TypeScript,
-            Self::Tsx => Grammar::Tsx,
-            Self::Dart => Grammar::Dart,
-            Self::Rust => Grammar::Rust,
-            Self::Python => Grammar::Python,
-            Self::Go => Grammar::Go,
-        }
+        self.def().config_name
     }
 
     pub(crate) fn grammar(self) -> TsLanguage {
-        self.grammar_kind().ts_language()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Grammar {
-    JavaScript = 0,
-    TypeScript = 1,
-    Tsx = 2,
-    Svelte = 3,
-    Dart = 4,
-    Rust = 5,
-    Python = 6,
-    Go = 7,
-}
-
-impl Grammar {
-    const COUNT: usize = 8;
-
-    fn ts_language(self) -> TsLanguage {
-        match self {
-            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-            Self::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
-            Self::Dart => tree_sitter_dart::LANGUAGE.into(),
-            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
-            Self::Python => tree_sitter_python::LANGUAGE.into(),
-            Self::Go => tree_sitter_go::LANGUAGE.into(),
-        }
+        (self.def().grammar)()
     }
 }
 
 thread_local! {
-    static PARSERS: RefCell<[Option<Parser>; Grammar::COUNT]> =
-        const { RefCell::new([const { None }; Grammar::COUNT]) };
+    static PARSERS: RefCell<[Option<Parser>; languages::COUNT]> =
+        const { RefCell::new([const { None }; languages::COUNT]) };
 }
 
 pub fn grammar_inventory() -> Vec<GrammarInfo> {
-    vec![
-        GrammarInfo {
-            language: "javascript",
-            grammar: "tree-sitter-javascript",
-            version: "0.25.0",
-        },
-        GrammarInfo {
-            language: "typescript/tsx",
-            grammar: "tree-sitter-typescript",
-            version: "0.23.2",
-        },
-        GrammarInfo {
-            language: "svelte",
-            grammar: "tree-sitter-svelte-ng",
-            version: "1.0.2",
-        },
-        GrammarInfo {
-            language: "dart",
-            grammar: "tree-sitter-dart",
-            version: "0.2.0",
-        },
-        GrammarInfo {
-            language: "rust",
-            grammar: "tree-sitter-rust",
-            version: "0.24.2",
-        },
-        GrammarInfo {
-            language: "python",
-            grammar: "tree-sitter-python",
-            version: "0.25.0",
-        },
-        GrammarInfo {
-            language: "go",
-            grammar: "tree-sitter-go",
-            version: "0.25.0",
-        },
-    ]
+    languages::ALL
+        .iter()
+        .filter_map(|def| def.grammar_info)
+        .collect()
 }
 
 pub fn coverage_unknowns() -> Vec<(&'static str, Vec<String>)> {
-    let languages = [
-        ("javascript", Language::JavaScript),
-        ("typescript", Language::TypeScript),
-        ("tsx", Language::Tsx),
-        ("dart", Language::Dart),
-        ("rust", Language::Rust),
-        ("python", Language::Python),
-        ("go", Language::Go),
-    ];
-    let mut result: Vec<_> = languages
-        .into_iter()
-        .map(|(name, language)| (name, unknown_kinds(language.grammar())))
-        .collect();
-    result.push((
-        "svelte",
-        unknown_kinds(tree_sitter_svelte_ng::LANGUAGE.into()),
-    ));
-    result
+    languages::ALL
+        .iter()
+        .filter(|def| !def.svelte_component)
+        .chain(languages::ALL.iter().filter(|def| def.svelte_component))
+        .map(|def| (def.coverage_name, unknown_kinds(def)))
+        .collect()
 }
 
-fn unknown_kinds(grammar: TsLanguage) -> Vec<String> {
+fn unknown_kinds(def: &LanguageDef) -> Vec<String> {
     const NEEDLES: &[&str] = &[
         "if",
         "for",
@@ -250,12 +154,13 @@ fn unknown_kinds(grammar: TsLanguage) -> Vec<String> {
         "binary",
         "logical",
     ];
+    let grammar = (def.grammar)();
     let mut kinds = Vec::new();
     for id in 0..grammar.node_kind_count() {
         let Some(kind) = grammar.node_kind_for_id(id as u16) else {
             continue;
         };
-        if NEEDLES.iter().any(|needle| kind.contains(needle)) && !coverage_classified(kind) {
+        if NEEDLES.iter().any(|needle| kind.contains(needle)) && !coverage_known(def, kind) {
             kinds.push(kind.to_owned());
         }
     }
@@ -264,96 +169,10 @@ fn unknown_kinds(grammar: TsLanguage) -> Vec<String> {
     kinds
 }
 
-fn coverage_classified(kind: &str) -> bool {
-    matches!(
-        kind,
-        "if" | "else if"
-            | "elif"
-            | "for"
-            | "while"
-            | "loop"
-            | "match"
-            | "switch"
-            | "case"
-            | "catch"
-            | "except"
-            | "if_statement"
-            | "if_expression"
-            | "if_element"
-            | "elif_clause"
-            | "for_statement"
-            | "for_in_statement"
-            | "for_expression"
-            | "for_element"
-            | "for_in_clause"
-            | "if_clause"
-            | "while_statement"
-            | "while_expression"
-            | "loop_expression"
-            | "switch_statement"
-            | "switch_expression"
-            | "expression_switch_statement"
-            | "type_switch_statement"
-            | "switch_statement_case"
-            | "switch_statement_default"
-            | "switch_case"
-            | "switch_default"
-            | "switch_expression_case"
-            | "match_statement"
-            | "match_expression"
-            | "match_arm"
-            | "case_clause"
-            | "case_pattern"
-            | "expression_case"
-            | "type_case"
-            | "communication_case"
-            | "catch_clause"
-            | "except_clause"
-            | "conditional_expression"
-            | "ternary_expression"
-            | "binary_expression"
-            | "binary_operator"
-            | "boolean_operator"
-            | "logical_and_expression"
-            | "logical_or_expression"
-            | "if_null_expression"
-            | "if_start"
-            | "else_if_start"
-            | "each_start"
-            | "await_start"
-            | "catch_start"
-    ) || coverage_ignored(kind)
-}
-
-fn coverage_ignored(kind: &str) -> bool {
-    ignored_kind_name(kind)
-        || matches!(
-            kind,
-            "accessibility_modifier"
-                | "catch_block"
-                | "conditional_type"
-                | "default_case"
-                | "else_if_block"
-                | "except_clause_repeat1"
-                | "for_clause"
-                | "for_lifetimes"
-                | "foreign_mod_item"
-                | "for_in_clause_repeat1"
-                | "format_expression"
-                | "format_specifier"
-                | "if_end"
-                | "if_statement_repeat1"
-                | "import_specification"
-                | "lifetime"
-                | "match_block"
-                | "match_pattern"
-                | "qualified"
-                | "qualified_type"
-                | "shift_expression"
-                | "switch_block"
-                | "switch_body"
-                | "type_case_repeat1"
-        )
+fn coverage_known(def: &LanguageDef, kind: &str) -> bool {
+    def.coverage_classified.contains(&kind)
+        || def.coverage_ignored.contains(&kind)
+        || ignored_kind_name(kind)
 }
 
 fn ignored_kind_name(kind: &str) -> bool {
@@ -481,16 +300,16 @@ pub fn on_measurement_stack<T: Send>(task: impl FnOnce() -> T + Send) -> std::io
     })
 }
 
-pub(crate) fn parse_tree(grammar: Grammar, source: &str) -> Result<Tree> {
+pub(crate) fn parse_tree(language: Language, source: &str) -> Result<Tree> {
     PARSERS.with(|parsers| {
         let mut parsers = parsers.borrow_mut();
-        let slot = &mut parsers[grammar as usize];
+        let slot = &mut parsers[language as usize];
         let parser = match slot {
             Some(parser) => parser,
             None => {
                 let mut parser = Parser::new();
                 parser
-                    .set_language(&grammar.ts_language())
+                    .set_language(&language.grammar())
                     .context("incompatible tree-sitter grammar")?;
                 slot.insert(parser)
             }
@@ -658,7 +477,7 @@ pub(crate) fn parse_units(
     source: &str,
     trace: Option<&mut Vec<TracedUnit>>,
 ) -> Result<ParsedSource> {
-    if language == Language::Svelte {
+    if language.def().svelte_component {
         return parse_svelte(source, trace);
     }
     parse_with_offset(language, source, Offset::default(), trace)
@@ -670,7 +489,7 @@ fn parse_with_offset(
     offset: Offset,
     mut trace: Option<&mut Vec<TracedUnit>>,
 ) -> Result<ParsedSource> {
-    let tree = parse_tree(language.grammar_kind(), source)?;
+    let tree = parse_tree(language, source)?;
     let (units, comments) = collect_units_and_comments(tree.root_node(), language, source);
     let lines = LineIndex::new(source, comments);
     let mut parsed = ParsedSource::default();
@@ -783,7 +602,7 @@ fn measure_node(
     let if_alt = is_if
         .then(|| node.child_by_field_name("alternative").map(|n| n.id()))
         .flatten();
-    let is_dart_try = language == Language::Dart && node.kind() == "try_statement";
+    let is_dart_try = language.def().try_handler_block && node.kind() == "try_statement";
     let dart_try_body = is_dart_try
         .then(|| node.child_by_field_name("body").map(|n| n.id()))
         .flatten();
@@ -827,63 +646,60 @@ fn is_conditional_expression(kind: &str) -> bool {
 }
 
 fn is_boolean_operator(node: Node<'_>, language: Language, source: &str) -> bool {
-    match language {
-        Language::JavaScript | Language::TypeScript | Language::Tsx => {
-            matches!(
-                node.kind(),
-                "binary_expression" | "augmented_assignment_expression"
-            ) && has_operator(node, source, &["&&", "||", "??", "&&=", "||=", "??="])
-        }
-        Language::Dart => {
-            matches!(
-                node.kind(),
-                "logical_and_expression" | "logical_or_expression" | "if_null_expression"
-            ) || node.kind() == "assignment_expression"
-                && has_operator(node, source, &["&&=", "||=", "??="])
-        }
-        Language::Rust => {
-            node.kind() == "let_chain"
-                || node.kind() == "binary_expression" && has_operator(node, source, &["&&", "||"])
-        }
-        Language::Go => {
-            node.kind() == "binary_expression" && has_operator(node, source, &["&&", "||"])
-        }
-        Language::Python => {
-            node.kind() == "boolean_operator" && has_operator(node, source, &["and", "or"])
-        }
-        Language::Svelte => false,
-    }
+    let def = language.def();
+    let kind = node.kind();
+    def.bool_op_kinds.contains(&kind)
+        || def
+            .token_chain_kinds
+            .iter()
+            .any(|(chain_kind, _)| *chain_kind == kind)
+        || matches_operator_table(node, source, def.bool_op_operator_nodes)
+}
+
+fn matches_operator_table(node: Node<'_>, source: &str, table: &[(&str, &[&str])]) -> bool {
+    let kind = node.kind();
+    table
+        .iter()
+        .any(|(entry_kind, operators)| *entry_kind == kind && has_operator(node, source, operators))
 }
 
 /// `None` when the unit is not a Dart `build` method.
 fn measure_widget_depth(node: Node<'_>, language: Language, source: &str) -> Option<usize> {
-    if language != Language::Dart
+    if !language.def().widget_depth
         || node.kind() != "method_declaration"
         || direct_name(node, source) != Some("build")
     {
         return None;
     }
     let body = node.child_by_field_name("body").unwrap_or(node);
-    Some(widget_depth_in_node(body, node.id(), source, 0, false))
+    Some(widget_depth_in_node(
+        body,
+        node.id(),
+        language,
+        source,
+        0,
+        false,
+    ))
 }
 
 fn widget_depth_in_node(
     node: Node<'_>,
     root_id: usize,
+    language: Language,
     source: &str,
     depth: usize,
     closure_slot: bool,
 ) -> usize {
-    if node.id() != root_id && is_function(Language::Dart, node.kind()) {
+    if node.id() != root_id && is_function(language, node.kind()) {
         if node.kind() != "function_expression" || !closure_slot {
             return depth;
         }
         let body = node.child_by_field_name("body").unwrap_or(node);
-        return widget_depth_in_node(body, root_id, source, depth, false);
+        return widget_depth_in_node(body, root_id, language, source, depth, false);
     }
     if node.kind() == "named_argument" {
         return widget_slot_value(node, source).map_or(depth, |value| {
-            widget_depth_in_node(value, root_id, source, depth, true)
+            widget_depth_in_node(value, root_id, language, source, depth, true)
         });
     }
     let constructor = is_constructor_like(node, source);
@@ -894,6 +710,7 @@ fn widget_depth_in_node(
         maximum = maximum.max(widget_depth_in_node(
             child,
             root_id,
+            language,
             source,
             depth,
             closure_slot || constructor,
@@ -1003,47 +820,30 @@ fn starts_ascii_uppercase(text: &str) -> bool {
 }
 
 pub(crate) fn is_function(language: Language, kind: &str) -> bool {
-    match language {
-        Language::JavaScript | Language::TypeScript | Language::Tsx => matches!(
-            kind,
-            "function_declaration"
-                | "function_expression"
-                | "arrow_function"
-                | "method_definition"
-                | "generator_function"
-                | "generator_function_declaration"
-        ),
-        Language::Dart => matches!(
-            kind,
-            "function_declaration"
-                | "local_function_declaration"
-                | "function_expression"
-                | "method_declaration"
-                | "getter_declaration"
-                | "setter_declaration"
-        ),
-        Language::Rust => matches!(kind, "function_item" | "closure_expression"),
-        Language::Python => matches!(kind, "function_definition" | "lambda"),
-        Language::Go => matches!(
-            kind,
-            "function_declaration" | "method_declaration" | "func_literal"
-        ),
-        Language::Svelte => false,
-    }
+    language.def().function_kinds.contains(&kind)
 }
 
-/// A Rust `let_chain` holds its `&&` tokens as anonymous children rather than
-/// as `binary_expression` nodes, so it carries one operator per token.
-fn let_chain_operators(node: Node<'_>) -> usize {
+/// Counts anonymous `token` children inside a chain node (such as Rust's
+/// `let_chain`, which holds its `&&` tokens directly rather than in binary
+/// expression nodes).
+fn chain_token_count(node: Node<'_>, token: &str) -> usize {
     let mut cursor = node.walk();
     node.children(&mut cursor)
-        .filter(|child| child.kind() == "&&")
+        .filter(|child| child.kind() == token)
         .count()
 }
 
+fn token_chain_count(node: Node<'_>, def: &LanguageDef) -> Option<usize> {
+    let kind = node.kind();
+    def.token_chain_kinds
+        .iter()
+        .find(|(chain_kind, _)| *chain_kind == kind)
+        .map(|(_, token)| chain_token_count(node, token))
+}
+
 fn boolean_operator_count(node: Node<'_>, language: Language, source: &str) -> usize {
-    if node.kind() == "let_chain" {
-        return let_chain_operators(node);
+    if let Some(count) = token_chain_count(node, language.def()) {
+        return count;
     }
     usize::from(is_boolean_operator(node, language, source))
 }
@@ -1054,50 +854,28 @@ fn decision_count(
     source: &str,
     dart_handler: bool,
 ) -> usize {
-    if language == Language::Rust && node.kind() == "let_chain" {
-        return let_chain_operators(node);
+    let def = language.def();
+    if let Some(count) = token_chain_count(node, def) {
+        return count;
     }
-    usize::from(is_decision(node, language, source, dart_handler))
+    usize::from(is_decision(node, def, source, dart_handler))
 }
 
-fn is_decision(node: Node<'_>, language: Language, source: &str, dart_handler: bool) -> bool {
-    match language {
-        Language::JavaScript | Language::TypeScript | Language::Tsx => js_decision(node, source),
-        Language::Dart => dart_decision(node, source, dart_handler),
-        Language::Rust => rust_decision(node, source),
-        Language::Python => python_decision(node, source),
-        Language::Go => go_decision(node, source),
-        Language::Svelte => false,
+fn is_decision(node: Node<'_>, def: &LanguageDef, source: &str, dart_handler: bool) -> bool {
+    let kind = node.kind();
+    if def.decision_kinds.contains(&kind) {
+        return true;
     }
-}
-
-fn js_decision(node: Node<'_>, source: &str) -> bool {
-    match node.kind() {
-        "if_statement" | "for_statement" | "for_in_statement" | "while_statement"
-        | "do_statement" | "switch_case" | "catch_clause" | "ternary_expression" => true,
-        "binary_expression" | "augmented_assignment_expression" => {
-            has_operator(node, source, &["&&", "||", "??", "&&=", "||=", "??="])
-        }
-        _ => false,
+    if def.try_handler_block && kind == "block" {
+        return dart_handler;
     }
-}
-
-fn dart_decision(node: Node<'_>, source: &str, dart_handler: bool) -> bool {
-    match node.kind() {
-        "if_statement"
-        | "if_element"
-        | "for_statement"
-        | "for_element"
-        | "while_statement"
-        | "do_statement"
-        | "switch_statement_case"
-        | "conditional_expression" => true,
-        "block" => dart_handler,
-        "switch_expression_case" => !is_default_arm(node, source),
-        "logical_and_expression" | "logical_or_expression" | "if_null_expression" => true,
-        "assignment_expression" => has_operator(node, source, &["??="]),
-        _ => false,
+    if def.non_default_arm_kinds.contains(&kind) {
+        return !is_default_arm(node, source);
     }
+    if def.alternative_field_decisions.contains(&kind) {
+        return node.child_by_field_name("alternative").is_some();
+    }
+    matches_operator_table(node, source, def.decision_operator_nodes)
 }
 
 /// Every `block` child of a Dart `try_statement` other than its `body` is a
@@ -1110,41 +888,6 @@ pub(crate) fn is_dart_handler(node: Node<'_>, parent: Option<Node<'_>>) -> bool 
                     .child_by_field_name("body")
                     .is_none_or(|body| body.id() != node.id())
         })
-}
-
-fn rust_decision(node: Node<'_>, source: &str) -> bool {
-    match node.kind() {
-        "if_expression" | "for_expression" | "while_expression" | "loop_expression" => true,
-        "match_arm" => !is_default_arm(node, source),
-        "let_declaration" => node.child_by_field_name("alternative").is_some(),
-        "binary_expression" => has_operator(node, source, &["&&", "||"]),
-        _ => false,
-    }
-}
-
-fn python_decision(node: Node<'_>, source: &str) -> bool {
-    match node.kind() {
-        "if_statement"
-        | "elif_clause"
-        | "for_statement"
-        | "while_statement"
-        | "except_clause"
-        | "conditional_expression"
-        | "for_in_clause"
-        | "if_clause" => true,
-        "case_clause" => !is_default_arm(node, source),
-        "boolean_operator" => has_operator(node, source, &["and", "or"]),
-        _ => false,
-    }
-}
-
-fn go_decision(node: Node<'_>, source: &str) -> bool {
-    match node.kind() {
-        "if_statement" | "for_statement" | "expression_case" | "type_case"
-        | "communication_case" => true,
-        "binary_expression" => has_operator(node, source, &["&&", "||"]),
-        _ => false,
-    }
 }
 
 pub(crate) fn has_operator(node: Node<'_>, source: &str, wanted: &[&str]) -> bool {
@@ -1176,54 +919,7 @@ fn is_default_arm(node: Node<'_>, source: &str) -> bool {
 }
 
 fn opens_depth(node: Node<'_>, language: Language) -> bool {
-    match language {
-        Language::JavaScript | Language::TypeScript | Language::Tsx => matches!(
-            node.kind(),
-            "if_statement"
-                | "for_statement"
-                | "for_in_statement"
-                | "while_statement"
-                | "do_statement"
-                | "switch_statement"
-                | "try_statement"
-        ),
-        Language::Dart => matches!(
-            node.kind(),
-            "if_statement"
-                | "for_statement"
-                | "while_statement"
-                | "do_statement"
-                | "switch_statement"
-                | "switch_expression"
-                | "try_statement"
-        ),
-        Language::Rust => matches!(
-            node.kind(),
-            "if_expression"
-                | "for_expression"
-                | "while_expression"
-                | "loop_expression"
-                | "match_expression"
-        ),
-        Language::Python => matches!(
-            node.kind(),
-            "if_statement"
-                | "for_statement"
-                | "while_statement"
-                | "match_statement"
-                | "try_statement"
-                | "with_statement"
-        ),
-        Language::Go => matches!(
-            node.kind(),
-            "if_statement"
-                | "for_statement"
-                | "expression_switch_statement"
-                | "type_switch_statement"
-                | "select_statement"
-        ),
-        Language::Svelte => false,
-    }
+    language.def().depth_kinds.contains(&node.kind())
 }
 
 fn function_name(
@@ -1301,32 +997,19 @@ fn qualify_method(
     name: &str,
     source: &str,
 ) -> String {
-    if !is_method(node, ancestors, language) {
+    let def = language.def();
+    if !is_method(node, ancestors, def) {
         return name.to_owned();
     }
-    if language == Language::Go {
+    if let Some(receiver_field) = def.receiver_method_field {
         return node
-            .child_by_field_name("receiver")
+            .child_by_field_name(receiver_field)
             .and_then(|receiver| receiver_type(receiver, source))
             .map_or_else(|| name.to_owned(), |owner| format!("{owner}.{name}"));
     }
-    let type_kinds = match language {
-        Language::JavaScript | Language::TypeScript | Language::Tsx => {
-            &["class_declaration", "class"] as &[&str]
-        }
-        Language::Dart => &[
-            "class_declaration",
-            "mixin_declaration",
-            "extension_declaration",
-            "extension_type_declaration",
-        ],
-        Language::Python => &["class_definition"],
-        Language::Rust => &["impl_item"],
-        _ => return name.to_owned(),
-    };
     for &item in ancestors.iter().rev() {
-        if type_kinds.contains(&item.kind())
-            && let Some(owner) = type_owner(item, language, source)
+        if def.type_owner_kinds.contains(&item.kind())
+            && let Some(owner) = type_owner(item, def, source)
         {
             return format!("{owner}.{name}");
         }
@@ -1334,28 +1017,22 @@ fn qualify_method(
     name.to_owned()
 }
 
-fn is_method(node: Node<'_>, ancestors: &[Node<'_>], language: Language) -> bool {
-    if matches!(
-        node.kind(),
-        "method_definition" | "method_declaration" | "getter_declaration" | "setter_declaration"
-    ) {
+fn is_method(node: Node<'_>, ancestors: &[Node<'_>], def: &LanguageDef) -> bool {
+    let kind = node.kind();
+    if def.method_kinds.contains(&kind) {
         return true;
     }
-    if language == Language::Python && node.kind() == "function_definition" {
-        return ancestors
+    def.method_in_type_kinds.contains(&kind)
+        && ancestors
             .iter()
             .rev()
-            .any(|item| item.kind() == "class_definition");
-    }
-    language == Language::Rust
-        && node.kind() == "function_item"
-        && ancestors.iter().rev().any(|item| item.kind() == "impl_item")
+            .any(|item| def.type_owner_kinds.contains(&item.kind()))
 }
 
-fn type_owner<'a>(node: Node<'_>, language: Language, source: &'a str) -> Option<&'a str> {
-    if language == Language::Rust {
+fn type_owner<'a>(node: Node<'_>, def: &LanguageDef, source: &'a str) -> Option<&'a str> {
+    if let Some(field) = def.type_owner_field {
         return node
-            .child_by_field_name("type")?
+            .child_by_field_name(field)?
             .utf8_text(source.as_bytes())
             .ok();
     }
@@ -1400,23 +1077,21 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     };
     let mut cursor = params.walk();
     let children: Vec<_> = params.named_children(&mut cursor).collect();
-    match language {
-        Language::Go => children
+    let multi = language.def().multi_name_param_kinds;
+    if !multi.is_empty() {
+        return children
             .iter()
-            .map(|child| go_parameter_count(*child))
-            .sum(),
-        _ => children
-            .iter()
-            .filter(|child| !receiver_parameter(**child, source))
-            .count(),
+            .map(|child| multi_name_parameter_count(*child, multi))
+            .sum();
     }
+    children
+        .iter()
+        .filter(|child| !receiver_parameter(**child, source))
+        .count()
 }
 
-fn go_parameter_count(node: Node<'_>) -> usize {
-    if !matches!(
-        node.kind(),
-        "parameter_declaration" | "variadic_parameter_declaration"
-    ) {
+fn multi_name_parameter_count(node: Node<'_>, kinds: &[&str]) -> usize {
+    if !kinds.contains(&node.kind()) {
         return 1;
     }
     let mut cursor = node.walk();
@@ -1533,7 +1208,7 @@ pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
 }
 
 fn parse_svelte(source: &str, mut trace: Option<&mut Vec<TracedUnit>>) -> Result<ParsedSource> {
-    let tree = parse_tree(Grammar::Svelte, source)?;
+    let tree = parse_tree(Language::Svelte, source)?;
     let root = tree.root_node();
     let units = svelte_units(root, source);
     let mut parsed = ParsedSource::default();
@@ -1854,14 +1529,14 @@ fn template_wrappers(node: Node<'_>, parent: Option<Node<'_>>) -> (&'static [Wra
 
 fn parse_template_expression(
     text: &str,
-    grammar: Grammar,
+    language: Language,
     wrappers: &[Wrapper],
     fallback: Wrapper,
 ) -> Option<(Wrapper, ParsedExpression)> {
     let mut fallback_parsed = None;
     for &wrapper in wrappers {
         let (wrapped, range) = wrapper.wrap(text);
-        let Ok(tree) = parse_tree(grammar, &wrapped) else {
+        let Ok(tree) = parse_tree(language, &wrapped) else {
             continue;
         };
         let parsed = ParsedExpression {
@@ -1880,7 +1555,7 @@ fn parse_template_expression(
         return Some((fallback, parsed));
     }
     let (wrapped, range) = fallback.wrap(text);
-    let tree = parse_tree(grammar, &wrapped).ok()?;
+    let tree = parse_tree(language, &wrapped).ok()?;
     Some((
         fallback,
         ParsedExpression {
@@ -1906,9 +1581,8 @@ fn score_expression(
     script: Language,
 ) -> Option<(Score, Option<ParsedExpression>)> {
     let text = node_text(node, source);
-    let grammar = script.grammar_kind();
     let (wrappers, fallback) = template_wrappers(node, parent);
-    let (wrapper, parsed) = parse_template_expression(text, grammar, wrappers, fallback)?;
+    let (wrapper, parsed) = parse_template_expression(text, script, wrappers, fallback)?;
     if exceeds_depth_limit(&parsed.tree, parsed.range.clone()) {
         return None;
     }
@@ -1961,11 +1635,7 @@ mod tests {
     use super::*;
 
     fn tree_depth(language: Language, source: &str) -> usize {
-        let grammar = if language == Language::Svelte {
-            tree_sitter_svelte_ng::LANGUAGE.into()
-        } else {
-            language.grammar()
-        };
+        let grammar = language.grammar();
         let mut parser = Parser::new();
         parser.set_language(&grammar).unwrap();
         let tree = parser.parse(source, None).unwrap();
@@ -2076,7 +1746,22 @@ mod tests {
 
     #[test]
     fn current_grammars_have_no_unclassified_control_flow_candidates() {
-        for (language, kinds) in coverage_unknowns() {
+        let unknowns = coverage_unknowns();
+        let names: Vec<_> = unknowns.iter().map(|(language, _)| *language).collect();
+        assert_eq!(
+            names,
+            [
+                "javascript",
+                "typescript",
+                "tsx",
+                "dart",
+                "rust",
+                "python",
+                "go",
+                "svelte",
+            ]
+        );
+        for (language, kinds) in unknowns {
             assert!(kinds.is_empty(), "{language}: {}", kinds.join(", "));
         }
     }

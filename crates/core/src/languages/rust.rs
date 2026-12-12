@@ -1,0 +1,75 @@
+use crate::language::{GrammarInfo, Language};
+
+use super::{JumpLabel, LanguageDef};
+
+pub(super) const DEF: LanguageDef = LanguageDef {
+    language: Language::Rust,
+    config_name: "rust",
+    coverage_name: "rust",
+    extensions: &["rs"],
+    grammar: || tree_sitter_rust::LANGUAGE.into(),
+    grammar_info: Some(GrammarInfo {
+        language: "rust",
+        grammar: "tree-sitter-rust",
+        version: "0.24.2",
+    }),
+    function_kinds: &["function_item", "closure_expression"],
+    method_in_type_kinds: &["function_item"],
+    type_owner_kinds: &["impl_item"],
+    type_owner_field: Some("type"),
+    decision_kinds: &[
+        "if_expression",
+        "for_expression",
+        "while_expression",
+        "loop_expression",
+    ],
+    non_default_arm_kinds: &["match_arm"],
+    alternative_field_decisions: &["let_declaration"],
+    decision_operator_nodes: &[("binary_expression", &["&&", "||"])],
+    bool_op_operator_nodes: &[("binary_expression", &["&&", "||"])],
+    token_chain_kinds: &[("let_chain", "&&")],
+    depth_kinds: &[
+        "if_expression",
+        "for_expression",
+        "while_expression",
+        "loop_expression",
+        "match_expression",
+    ],
+    cognitive_if_kinds: &["if_expression"],
+    cognitive_structural: &[
+        ("for_expression", "for"),
+        ("while_expression", "while"),
+        ("loop_expression", "loop"),
+        ("match_expression", "match"),
+    ],
+    cognitive_alternative_field: &[("let_declaration", "let else")],
+    cognitive_labeled_jumps: &[
+        ("break_expression", JumpLabel::NamedChild("label")),
+        ("continue_expression", JumpLabel::NamedChild("label")),
+    ],
+    cognitive_sequence_kinds: &[("let_chain", "&&")],
+    cognitive_sequence_operators: &[("binary_expression", &["&&", "||"])],
+    coverage_classified: &[
+        "if",
+        "for",
+        "while",
+        "loop",
+        "match",
+        "if_expression",
+        "for_expression",
+        "while_expression",
+        "loop_expression",
+        "match_expression",
+        "match_arm",
+        "binary_expression",
+    ],
+    coverage_ignored: &[
+        "for_lifetimes",
+        "foreign_mod_item",
+        "lifetime",
+        "match_block",
+        "match_pattern",
+        "qualified_type",
+    ],
+    ..LanguageDef::EMPTY
+};

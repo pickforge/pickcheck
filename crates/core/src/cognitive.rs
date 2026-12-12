@@ -8,9 +8,12 @@ use std::collections::HashMap;
 use serde::Serialize;
 use tree_sitter::Node;
 
-use crate::language::{
-    Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
-    node_text, parse_tree,
+use crate::{
+    language::{
+        Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
+        node_text, parse_tree,
+    },
+    languages::{JumpLabel, LanguageDef, UnfieldedHeader},
 };
 
 /// One cognitive increment: where it sits in the file (1-based line, and
@@ -234,16 +237,19 @@ impl Walk<'_, '_> {
         named_index: usize,
         seen_body: bool,
     ) -> bool {
-        match (self.language, parent.kind()) {
-            (Language::Python, "conditional_expression") => named_index == 1,
-            (Language::Dart, "conditional_expression") => named_index == 0,
-            (Language::Python, "except_clause") => child.kind() != "block",
-            (
-                Language::Go,
-                "expression_switch_statement" | "type_switch_statement" | "select_statement",
-            )
-            | (Language::Dart, "block") => false,
-            _ => !seen_body,
+        let parent_kind = parent.kind();
+        let rule = self
+            .language
+            .def()
+            .cognitive_unfielded_headers
+            .iter()
+            .find(|(kind, _)| *kind == parent_kind)
+            .map(|(_, rule)| *rule);
+        match rule {
+            Some(UnfieldedHeader::Index(index)) => named_index == index,
+            Some(UnfieldedHeader::NotKind(body_kind)) => child.kind() != body_kind,
+            Some(UnfieldedHeader::Never) => false,
+            None => !seen_body,
         }
     }
 
@@ -264,7 +270,7 @@ impl Walk<'_, '_> {
                     self.visit(child, Some(node), level + 1, None);
                 }
                 Some("alternative") => {
-                    else_charged = self.language != Language::Python;
+                    else_charged = !self.language.def().cognitive_multi_alternative_if;
                     self.visit_alternative(node, child, level);
                 }
                 _ => self.visit(child, Some(node), level, None),
@@ -285,7 +291,7 @@ impl Walk<'_, '_> {
                 self.add(alternative, 1, "else if", None);
                 return self.visit_if(alternative, level);
             }
-            "else_clause" if self.language == Language::Python => {
+            "else_clause" if self.language.def().cognitive_multi_alternative_if => {
                 self.add(alternative, 1, "else", None);
                 return self.visit_children(alternative, level + 1, None);
             }
@@ -309,16 +315,88 @@ impl Walk<'_, '_> {
     }
 
     fn kind(&self, node: Node<'_>, parent: Option<Node<'_>>) -> Option<Kind> {
-        let source = self.source;
-        match self.language {
-            Language::JavaScript | Language::TypeScript | Language::Tsx => js_kind(node, source),
-            Language::Dart => dart_kind(node, parent, source),
-            Language::Rust => rust_kind(node, source),
-            Language::Python => python_kind(node, parent, source),
-            Language::Go => go_kind(node, source),
-            Language::Svelte => None,
-        }
+        classify_kind(self.language.def(), node, parent, self.source)
     }
+}
+
+fn classify_kind(
+    def: &LanguageDef,
+    node: Node<'_>,
+    parent: Option<Node<'_>>,
+    source: &str,
+) -> Option<Kind> {
+    let kind = node.kind();
+    if def.cognitive_if_kinds.contains(&kind) {
+        return Some(Kind::If);
+    }
+    if let Some((_, label)) = def.cognitive_structural.iter().find(|(k, _)| *k == kind) {
+        return Some(Kind::Structural(label));
+    }
+    if def.try_handler_block && is_dart_handler(node, parent) {
+        return Some(Kind::Structural("catch"));
+    }
+    classify_special_kind(def, node, parent, source)
+}
+
+fn classify_special_kind(
+    def: &LanguageDef,
+    node: Node<'_>,
+    parent: Option<Node<'_>>,
+    source: &str,
+) -> Option<Kind> {
+    let kind = node.kind();
+    if let Some((_, label)) = def
+        .cognitive_alternative_field
+        .iter()
+        .find(|(k, _)| *k == kind)
+    {
+        return node
+            .child_by_field_name("alternative")
+            .map(|_| Kind::Structural(label));
+    }
+    if let Some((_, label, excluded_parent)) = def
+        .cognitive_flat_structural
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+    {
+        let allowed = excluded_parent.is_none_or(|excluded| {
+            parent.is_none_or(|parent_node| parent_node.kind() != excluded)
+        });
+        return allowed.then_some(Kind::FlatStructural(label));
+    }
+    if let Some((_, label)) = def.cognitive_flat.iter().find(|(k, _)| *k == kind) {
+        return Some(Kind::Flat(label));
+    }
+    if let Some((_, jump_label)) = def.cognitive_labeled_jumps.iter().find(|(k, _)| *k == kind) {
+        let labeled = match jump_label {
+            JumpLabel::Field(field) => node.child_by_field_name(field).is_some(),
+            JumpLabel::NamedChild(child_kind) => has_named_child(node, child_kind),
+        };
+        return labeled_jump(node, labeled);
+    }
+    classify_sequence_kind(def, node, source)
+}
+
+fn classify_sequence_kind(def: &LanguageDef, node: Node<'_>, source: &str) -> Option<Kind> {
+    let kind = node.kind();
+    if let Some((_, operator)) = def
+        .cognitive_sequence_kinds
+        .iter()
+        .find(|(k, _)| *k == kind)
+    {
+        return Some(Kind::Sequence(operator));
+    }
+    if let Some((_, operators)) = def
+        .cognitive_sequence_operators
+        .iter()
+        .find(|(k, _)| *k == kind)
+    {
+        return sequence_operator(node, source, operators);
+    }
+    def.cognitive_assignment_operators
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .and_then(|(_, operators)| assignment_sequence(node, source, operators))
 }
 
 /// The operator of a sequence or logical assignment: its `operator` field,
@@ -389,97 +467,6 @@ fn labeled_jump(node: Node<'_>, labeled: bool) -> Option<Kind> {
         _ => "labeled continue",
     };
     labeled.then_some(Kind::Flat(construct))
-}
-
-fn js_kind(node: Node<'_>, source: &str) -> Option<Kind> {
-    match node.kind() {
-        "if_statement" => Some(Kind::If),
-        "for_statement" | "for_in_statement" => Some(Kind::Structural("for")),
-        "while_statement" => Some(Kind::Structural("while")),
-        "do_statement" => Some(Kind::Structural("do")),
-        "switch_statement" => Some(Kind::Structural("switch")),
-        "catch_clause" => Some(Kind::Structural("catch")),
-        "ternary_expression" => Some(Kind::Structural("ternary")),
-        "break_statement" | "continue_statement" => {
-            labeled_jump(node, node.child_by_field_name("label").is_some())
-        }
-        "binary_expression" => sequence_operator(node, source, &["&&", "||", "??"]),
-        "augmented_assignment_expression" => {
-            assignment_sequence(node, source, &["&&=", "||=", "??="])
-        }
-        _ => None,
-    }
-}
-
-fn dart_kind(node: Node<'_>, parent: Option<Node<'_>>, source: &str) -> Option<Kind> {
-    match node.kind() {
-        "if_statement" | "if_element" => Some(Kind::If),
-        "for_statement" | "for_element" => Some(Kind::Structural("for")),
-        "while_statement" => Some(Kind::Structural("while")),
-        "do_statement" => Some(Kind::Structural("do")),
-        "switch_statement" | "switch_expression" => Some(Kind::Structural("switch")),
-        "conditional_expression" => Some(Kind::Structural("ternary")),
-        "block" if is_dart_handler(node, parent) => Some(Kind::Structural("catch")),
-        "break_statement" | "continue_statement" => {
-            labeled_jump(node, has_named_child(node, "identifier"))
-        }
-        "logical_and_expression" => Some(Kind::Sequence("&&")),
-        "logical_or_expression" => Some(Kind::Sequence("||")),
-        "if_null_expression" => Some(Kind::Sequence("??")),
-        "assignment_expression" => assignment_sequence(node, source, &["??="]),
-        _ => None,
-    }
-}
-
-fn rust_kind(node: Node<'_>, source: &str) -> Option<Kind> {
-    match node.kind() {
-        "if_expression" => Some(Kind::If),
-        "for_expression" => Some(Kind::Structural("for")),
-        "while_expression" => Some(Kind::Structural("while")),
-        "loop_expression" => Some(Kind::Structural("loop")),
-        "match_expression" => Some(Kind::Structural("match")),
-        "let_declaration" => node
-            .child_by_field_name("alternative")
-            .map(|_| Kind::Structural("let else")),
-        "break_expression" | "continue_expression" => {
-            labeled_jump(node, has_named_child(node, "label"))
-        }
-        "binary_expression" => sequence_operator(node, source, &["&&", "||"]),
-        "let_chain" => Some(Kind::Sequence("&&")),
-        _ => None,
-    }
-}
-
-fn python_kind(node: Node<'_>, parent: Option<Node<'_>>, source: &str) -> Option<Kind> {
-    match node.kind() {
-        "if_statement" => Some(Kind::If),
-        "for_statement" => Some(Kind::Structural("for")),
-        "while_statement" => Some(Kind::Structural("while")),
-        "match_statement" => Some(Kind::Structural("match")),
-        "except_clause" => Some(Kind::Structural("catch")),
-        "conditional_expression" => Some(Kind::Structural("ternary")),
-        "for_in_clause" => Some(Kind::FlatStructural("comprehension for")),
-        "if_clause" if parent.is_none_or(|parent| parent.kind() != "case_clause") => {
-            Some(Kind::FlatStructural("comprehension if"))
-        }
-        "boolean_operator" => sequence_operator(node, source, &["and", "or"]),
-        _ => None,
-    }
-}
-
-fn go_kind(node: Node<'_>, source: &str) -> Option<Kind> {
-    match node.kind() {
-        "if_statement" => Some(Kind::If),
-        "for_statement" => Some(Kind::Structural("for")),
-        "expression_switch_statement" | "type_switch_statement" => Some(Kind::Structural("switch")),
-        "select_statement" => Some(Kind::Structural("select")),
-        "break_statement" | "continue_statement" => {
-            labeled_jump(node, has_named_child(node, "label_name"))
-        }
-        "goto_statement" => Some(Kind::Flat("goto")),
-        "binary_expression" => sequence_operator(node, source, &["&&", "||"]),
-        _ => None,
-    }
 }
 
 fn has_named_child(node: Node<'_>, kind: &str) -> bool {
@@ -589,7 +576,7 @@ impl Template<'_, '_, '_> {
             return self.score_parsed_expression(node, parsed, level);
         }
         let (wrapped, range) = Wrapper::Expression.wrap(node_text(node, self.source));
-        let Ok(tree) = parse_tree(self.script.grammar_kind(), &wrapped) else {
+        let Ok(tree) = parse_tree(self.script, &wrapped) else {
             return 0;
         };
         if exceeds_depth_limit(&tree, range.clone()) {

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use crate::{
     FunctionMetrics, Language,
     cognitive::Increment,
-    language::{Grammar, TracedUnit, parse_tree, parse_units},
+    language::{TracedUnit, parse_tree, parse_units},
 };
 
 /// One unit of a file with its metrics and its cognitive increments in
@@ -93,10 +93,10 @@ pub fn trace_source(language: Language, source: &str) -> Result<SourceTrace> {
 }
 
 fn foreign_lines(language: Language, source: &str) -> Result<Vec<(usize, usize)>> {
-    if language != Language::Svelte {
+    if !language.def().svelte_component {
         return Ok(Vec::new());
     }
-    let tree = parse_tree(Grammar::Svelte, source)?;
+    let tree = parse_tree(language, source)?;
     let root = tree.root_node();
     let mut cursor = root.walk();
     Ok(root
