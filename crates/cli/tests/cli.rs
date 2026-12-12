@@ -1800,3 +1800,129 @@ fn source_build_makes_no_update_check_and_refuses_to_update() {
          build the new version or install a release"
     );
 }
+
+#[test]
+fn directory_scan_ignores_global_exclude_and_parent_ignore_files() {
+    let outer = tempfile::tempdir().unwrap();
+    let repo = outer.path().join("repo");
+    let sub = repo.join("sub");
+    let generated = sub.join("gen");
+    fs::create_dir_all(&generated).unwrap();
+
+    // Outside ignore files — including a malformed parent `.gitignore` — must
+    // not hide files or fail scans inside `repo`.
+    fs::write(outer.path().join(".ignore"), "*.js\n").unwrap();
+    fs::write(outer.path().join(".gitignore"), "[z-a]\n*.js\n").unwrap();
+    let global_excludes = outer.path().join("global.ignore");
+    fs::write(&global_excludes, "*.js\n").unwrap();
+    let git_config = outer.path().join("gitconfig");
+    fs::write(
+        &git_config,
+        format!(
+            "[core]\n\texcludesFile = {}\n",
+            global_excludes.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join(".git").join("info").join("exclude"), "*.js\n").unwrap();
+    fs::write(repo.join(".ignore"), "*.js\n").unwrap();
+    // Repository-level `.gitignore` still applies, including to subdirectory
+    // scans, and nested `.gitignore` negation still overrides it.
+    fs::write(repo.join(".gitignore"), "gen/\n*.tmp.js\n").unwrap();
+    fs::write(sub.join(".gitignore"), "!keep.tmp.js\n").unwrap();
+
+    fs::write(sub.join("bad.js"), complex_function()).unwrap();
+    fs::write(sub.join("keep.tmp.js"), complex_function()).unwrap();
+    fs::write(sub.join("drop.tmp.js"), complex_function()).unwrap();
+    fs::write(generated.join("ignored.js"), complex_function()).unwrap();
+
+    for target in [".", "sub"] {
+        let output = binary()
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", &git_config)
+            .env("HOME", outer.path())
+            .args(["check", "--format", "json", target])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "target={target} stdout={text} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let violations = parsed["violations"].as_array().unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|item| item["file"].as_str().unwrap().ends_with("bad.js")),
+            "target={target} violations={violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|item| item["file"].as_str().unwrap().ends_with("keep.tmp.js")),
+            "target={target} violations={violations:?}"
+        );
+        assert!(
+            !violations
+                .iter()
+                .any(|item| item["file"].as_str().unwrap().contains("drop.tmp.js")),
+            "target={target} violations={violations:?}"
+        );
+        assert!(
+            !violations
+                .iter()
+                .any(|item| item["file"].as_str().unwrap().contains("ignored.js")),
+            "target={target} violations={violations:?}"
+        );
+    }
+
+    let tests_output = binary()
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", &git_config)
+        .env("HOME", outer.path())
+        .args(["tests", "--format", "json", "."])
+        .output()
+        .unwrap();
+    let tests_text = String::from_utf8_lossy(&tests_output.stdout);
+    assert_eq!(
+        tests_output.status.code(),
+        Some(0),
+        "stdout={tests_text} stderr={}",
+        String::from_utf8_lossy(&tests_output.stderr)
+    );
+    let tests_json: serde_json::Value = serde_json::from_str(&tests_text).unwrap();
+    assert_eq!(tests_json["source_files"], 2, "{tests_json}");
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_scan_closes_readdir_handles_before_descending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = dir.path().to_path_buf();
+    for level in 0..90 {
+        deep.push(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("bad.js"), complex_function()).unwrap();
+
+    let output = Command::new("sh")
+        .current_dir(dir.path())
+        .args(["-c", "ulimit -n 64 && exec \"$1\" check --format json .", "--"])
+        .arg(env!("CARGO_BIN_EXE_pickcheck"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout={text} stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["checked"], 1, "{parsed}");
+}

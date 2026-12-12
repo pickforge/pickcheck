@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -12,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use globset::GlobSet;
-use ignore::WalkBuilder;
+use ignore::{Match, gitignore::Gitignore};
 use serde::Serialize;
 
 use crate::{
@@ -292,29 +293,134 @@ pub(crate) fn collect_files(
         if !root.exists() {
             anyhow::bail!("unreadable path {}", root.display());
         }
-        let pruned = prune.to_vec();
-        let walker = WalkBuilder::new(root)
-            .standard_filters(true)
-            .hidden(false)
-            .filter_entry(move |entry| !pruned.iter().any(|dir| entry.path() == dir))
-            .build();
-        for entry in walker {
-            let entry = entry.with_context(|| format!("cannot walk {}", root.display()))?;
+        let repo_root = git_root_for(root);
+        let matchers = repo_root
+            .as_deref()
+            .map_or_else(Vec::new, |repo| ancestor_gitignores(repo, root));
+        let mut walker = DirWalker {
+            root,
+            base,
+            ignores,
+            prune,
+            matchers,
+            files: &mut files,
+        };
+        walker.walk(root, repo_root.is_some(), 0)?;
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
+}
+
+struct DirWalker<'a> {
+    root: &'a Path,
+    base: &'a Path,
+    ignores: &'a GlobSet,
+    prune: &'a [PathBuf],
+    matchers: Vec<Gitignore>,
+    files: &'a mut Vec<ScanFile>,
+}
+
+impl DirWalker<'_> {
+    fn walk(&mut self, dir: &Path, in_repo: bool, scope_start: usize) -> Result<()> {
+        let (in_repo, scope_start) = if dir != self.root && dir.join(".git").exists() {
+            (true, self.matchers.len())
+        } else {
+            (in_repo, scope_start)
+        };
+        let saved = self.matchers.len();
+        if in_repo && let Some(matcher) = load_gitignore(dir) {
+            self.matchers.push(matcher);
+        }
+        let subdirs = self.read_dir(dir, in_repo, scope_start)?;
+        for path in subdirs {
+            self.walk(&path, in_repo, scope_start)?;
+        }
+        self.matchers.truncate(saved);
+        Ok(())
+    }
+
+    fn read_dir(&mut self, dir: &Path, in_repo: bool, scope_start: usize) -> Result<Vec<PathBuf>> {
+        let mut subdirs = Vec::new();
+        let entries =
+            fs::read_dir(dir).with_context(|| format!("cannot walk {}", self.root.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("cannot walk {}", self.root.display()))?;
+            let kind = entry
+                .file_type()
+                .with_context(|| format!("cannot walk {}", self.root.display()))?;
             let path = entry.path();
-            if entry.file_type().is_some_and(|kind| kind.is_file())
-                && !ignores.is_match(relative(base, path))
-            {
-                files.push(ScanFile {
-                    path: entry.into_path(),
+            if kind.is_dir() {
+                if !self.skip_dir(&entry.file_name(), &path, in_repo, scope_start) {
+                    subdirs.push(path);
+                }
+            } else if kind.is_file() && !self.skip_file(&path, in_repo, scope_start) {
+                self.files.push(ScanFile {
+                    path,
                     explicit: false,
                     known_file: true,
                 });
             }
         }
+        Ok(subdirs)
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files.dedup_by(|a, b| a.path == b.path);
-    Ok(files)
+
+    fn skip_dir(&self, name: &OsStr, path: &Path, in_repo: bool, scope_start: usize) -> bool {
+        name == ".git"
+            || self.prune.iter().any(|dir| dir == path)
+            || (in_repo && gitignored(&self.matchers[scope_start..], path, true))
+    }
+
+    fn skip_file(&self, path: &Path, in_repo: bool, scope_start: usize) -> bool {
+        (in_repo && gitignored(&self.matchers[scope_start..], path, false))
+            || self.ignores.is_match(relative(self.base, path))
+    }
+}
+
+fn git_root_for(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+fn ancestor_gitignores(repo_root: &Path, root: &Path) -> Vec<Gitignore> {
+    let mut ancestors = Vec::new();
+    let mut cursor = root.parent();
+    while let Some(dir) = cursor {
+        if !dir.starts_with(repo_root) {
+            break;
+        }
+        ancestors.push(dir);
+        if dir == repo_root {
+            break;
+        }
+        cursor = dir.parent();
+    }
+    ancestors
+        .into_iter()
+        .rev()
+        .filter_map(load_gitignore)
+        .collect()
+}
+
+fn load_gitignore(dir: &Path) -> Option<Gitignore> {
+    let path = dir.join(".gitignore");
+    if !path.is_file() {
+        return None;
+    }
+    let (matcher, _) = Gitignore::new(&path);
+    (!matcher.is_empty()).then_some(matcher)
+}
+
+fn gitignored(matchers: &[Gitignore], path: &Path, is_dir: bool) -> bool {
+    for matcher in matchers.iter().rev() {
+        match matcher.matched(path, is_dir) {
+            Match::Ignore(_) => return true,
+            Match::Whitelist(_) => return false,
+            Match::None => {}
+        }
+    }
+    false
 }
 
 struct PreparedFile {
