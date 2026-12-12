@@ -1,0 +1,10 @@
+{
+  "version": "9.9.9",
+  "expires": 2000000,
+  "assets": {
+    "pickforge-talanton-test-target.tar.xz": {
+      "size": 224,
+      "sha256": "b1419427875c5b0ae05034e876ec5160681bee1bc9c4b74a0a32b21197c569e0"
+    }
+  }
+}

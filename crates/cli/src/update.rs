@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -39,6 +39,8 @@ const DAY: u64 = 24 * 60 * 60;
 
 /// The daily check runs at the end of another command, so it gives up fast.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(3);
+const CONCURRENT_NOTICE_WAIT: Duration = Duration::from_millis(500);
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -92,6 +94,8 @@ fn current_version() -> Version {
 #[derive(Debug, Deserialize)]
 struct Manifest {
     version: String,
+    #[serde(default)]
+    expires: Option<u64>,
     assets: HashMap<String, Asset>,
 }
 
@@ -114,7 +118,7 @@ struct Release {
 pub fn command(check_only: bool, program: &'static str) -> Result<u8> {
     let context = Context::real(MANIFEST_TIMEOUT, program);
     let line = if check_only {
-        let found = latest(&context, &context.current)?;
+        let found = latest(&context, &context.current, now())?;
         remember(found.as_ref().map(|release| &release.version));
         check_line(context.program, &context.current, found.as_ref())
     } else {
@@ -201,6 +205,24 @@ fn lock(path: &Path) -> io::Result<Option<Lock>> {
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => Err(error),
     }
+}
+
+/// Takes the lock on `path`, waiting up to `wait` when another process holds it.
+fn lock_wait(path: &Path, wait: Duration) -> io::Result<Option<Lock>> {
+    if let Some(guard) = lock(path)? {
+        return Ok(Some(guard));
+    }
+    if wait.is_zero() {
+        return Ok(None);
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        std::thread::sleep(LOCK_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
+        if let Some(guard) = lock(path)? {
+            return Ok(Some(guard));
+        }
+    }
+    Ok(None)
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -290,16 +312,31 @@ fn day_passed(then: u64, now: u64) -> bool {
 }
 
 fn daily_notice(context: &Context<'_>, path: &Path, now: u64, show: bool) -> Option<String> {
-    // Commands that run at the same time would all find the day passed. Only
-    // the one that holds the lock looks and speaks; the others do nothing.
-    let _lock = lock(&path.with_extension("lock")).ok().flatten()?;
+    let wait = if show {
+        CONCURRENT_NOTICE_WAIT
+    } else {
+        Duration::ZERO
+    };
+    daily_notice_with_wait(context, path, now, show, wait)
+}
+
+fn daily_notice_with_wait(
+    context: &Context<'_>,
+    path: &Path,
+    now: u64,
+    show: bool,
+    wait: Duration,
+) -> Option<String> {
+    // Commands that run at the same time share one lookup. A text command waits
+    // briefly for a concurrent lookup so its notice is not delayed to the next run.
+    let _lock = lock_wait(&path.with_extension("lock"), wait).ok().flatten()?;
     let mut state = State::load(path);
     if day_passed(state.checked_at, now) {
         state.checked_at = now;
         // The time is saved first. Without a writable state there is no
         // check, so a failure here never causes a request on every run.
         state.save(path).ok()?;
-        let found = latest(context, &context.current);
+        let found = latest(context, &context.current, now);
         state.failed = found.is_err();
         if let Ok(found) = found {
             state.latest = found.map(|release| release.version.to_string());
@@ -348,32 +385,30 @@ fn status(context: &Context<'_>, enabled: bool, state: &State) -> String {
 }
 
 /// The latest release when it is newer than `current` and has a build for
-/// this platform. The signature is fetched and checked only for a manifest
-/// that names a newer version, so the usual check is one request.
-fn latest(context: &Context<'_>, current: &Version) -> Result<Option<Release>> {
+/// this platform. When the manifest carries a signed `expires` timestamp, the
+/// signature and expiry are checked even when `version` is not newer, so an
+/// expired manifest cannot hide a newer release.
+fn latest(context: &Context<'_>, current: &Version, now: u64) -> Result<Option<Release>> {
     let timeout = context.manifest_timeout;
     let bytes = (context.fetch)(MANIFEST_URL, MAX_MANIFEST_BYTES, timeout)?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).context("unreadable update manifest")?;
     let version = Version::parse(&manifest.version).context("invalid version in the manifest")?;
-    if !is_newer(&version, current) {
+    let newer = is_newer(&version, current);
+    if !newer && manifest.expires.is_none() {
         return Ok(None);
     }
     let signature = (context.fetch)(&signature_url(&version), MAX_SIGNATURE_BYTES, timeout)?;
     verify(&bytes, &signature, context.key)?;
-    let primary = archive_name(context.target);
-    let legacy = legacy_archive_name(context.target);
-    let (name, asset) = manifest
-        .assets
-        .get(&primary)
-        .map(|asset| (primary, asset.clone()))
-        .or_else(|| {
-            manifest
-                .assets
-                .get(&legacy)
-                .map(|asset| (legacy, asset.clone()))
-        })
-        .with_context(|| format!("release {version} has no build for {}", context.target))?;
+    if let Some(expires) = manifest.expires
+        && now > expires
+    {
+        bail!("the update manifest has expired");
+    }
+    if !newer {
+        return Ok(None);
+    }
+    let (name, asset) = select_asset(&manifest, &version, context.target)?;
     if asset.size > MAX_ASSET_BYTES {
         bail!("the build in release {version} is too large");
     }
@@ -382,6 +417,18 @@ fn latest(context: &Context<'_>, current: &Version) -> Result<Option<Release>> {
         name,
         asset,
     }))
+}
+
+fn select_asset(manifest: &Manifest, version: &Version, target: &str) -> Result<(String, Asset)> {
+    let primary = archive_name(target);
+    if let Some(asset) = manifest.assets.get(&primary) {
+        return Ok((primary, asset.clone()));
+    }
+    let legacy = legacy_archive_name(target);
+    if let Some(asset) = manifest.assets.get(&legacy) {
+        return Ok((legacy, asset.clone()));
+    }
+    bail!("release {version} has no build for {target}")
 }
 
 /// The signature of the release that the manifest names, by its tag. Read

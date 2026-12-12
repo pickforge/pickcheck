@@ -9,6 +9,11 @@ pub(super) const TEST_KEY: &str = "RWRLH8ey6CMC3UUNv7WI/4y/InY0X8UmG58mWzOA17el4
 pub(super) const MANIFEST: &[u8] = include_bytes!("../../tests/fixtures/update/update.json");
 pub(super) const SIGNATURE: &[u8] =
     include_bytes!("../../tests/fixtures/update/update.json.minisig");
+const EXPIRING_TEST_KEY: &str = "RWSfvcAptpzB3wbupjlJVwSnVk+zRs/pFRRLtLsAdBWFX3h4ZmuPzbpX";
+const EXPIRING_MANIFEST: &[u8] =
+    include_bytes!("../../tests/fixtures/update/update-expiring.json");
+const EXPIRING_SIGNATURE: &[u8] =
+    include_bytes!("../../tests/fixtures/update/update-expiring.json.minisig");
 pub(super) const TARGET: &str = "test-target";
 
 pub(super) fn signature_of_fixture() -> String {
@@ -113,7 +118,7 @@ fn signature_must_match_the_exact_bytes_and_key() {
 fn latest_offers_the_build_of_a_newer_signed_release() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    let release = latest(&context(&fetch, "0.5.0"), &version("0.5.0"))
+    let release = latest(&context(&fetch, "0.5.0"), &version("0.5.0"), 1_000_000)
         .unwrap()
         .unwrap();
     assert_eq!(release.version, version("9.9.9"));
@@ -134,9 +139,48 @@ fn latest_reads_no_signature_when_nothing_is_newer() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let context = context(&fetch, "0.5.0");
-    assert!(latest(&context, &version("9.9.9")).unwrap().is_none());
-    assert!(latest(&context, &version("10.0.0")).unwrap().is_none());
+    assert!(latest(&context, &version("9.9.9"), 1_000_000).unwrap().is_none());
+    assert!(latest(&context, &version("10.0.0"), 1_000_000).unwrap().is_none());
     assert_eq!(*server.asked.borrow(), [MANIFEST_URL, MANIFEST_URL]);
+}
+
+#[test]
+fn latest_enforces_signed_manifest_expiry() {
+    let server = Server::new()
+        .with(MANIFEST_URL, EXPIRING_MANIFEST)
+        .with(&signature_of_fixture(), EXPIRING_SIGNATURE);
+    let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+    let mut ctx = context(&fetch, "0.5.0");
+    ctx.key = EXPIRING_TEST_KEY;
+
+    // Unexpired manifest offers the primary pickforge-talanton-* archive.
+    let release = latest(&ctx, &version("0.5.0"), 2_000_000).unwrap().unwrap();
+    assert_eq!(release.name, "pickforge-talanton-test-target.tar.xz");
+
+    // Unexpired equal version still verifies the signature and returns None.
+    assert!(latest(&ctx, &version("9.9.9"), 2_000_000).unwrap().is_none());
+
+    // Expired manifest fails even when version == current (blocks freeze attacks).
+    let error = latest(&ctx, &version("9.9.9"), 2_000_001).unwrap_err();
+    assert_eq!(error.to_string(), "the update manifest has expired");
+    let error = latest(&ctx, &version("0.5.0"), 2_000_001).unwrap_err();
+    assert_eq!(error.to_string(), "the update manifest has expired");
+
+    // Extending `expires` without the signing key fails signature verification.
+    let forged = String::from_utf8(EXPIRING_MANIFEST.to_vec())
+        .unwrap()
+        .replace("2000000", "9999999");
+    let forged_server = Server::new()
+        .with(MANIFEST_URL, forged.as_bytes())
+        .with(&signature_of_fixture(), EXPIRING_SIGNATURE);
+    let fetch_forged = |url: &str, limit: u64, _: Duration| forged_server.fetch(url, limit);
+    let mut forged_ctx = context(&fetch_forged, "9.9.9");
+    forged_ctx.key = EXPIRING_TEST_KEY;
+    let error = latest(&forged_ctx, &version("9.9.9"), 2_000_001).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the update manifest signature does not match"
+    );
 }
 
 #[test]
@@ -145,7 +189,9 @@ fn latest_refuses_a_newer_release_it_cannot_trust() {
         let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
         let mut context = context(&fetch, "0.5.0");
         context.target = target;
-        latest(&context, &context.current).unwrap_err().to_string()
+        latest(&context, &context.current, 1_000_000)
+            .unwrap_err()
+            .to_string()
     };
     let forged = String::from_utf8(MANIFEST.to_vec())
         .unwrap()
@@ -196,7 +242,7 @@ fn check_reports_one_line() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let context = context(&fetch, "0.5.0");
-    let found = latest(&context, &context.current).unwrap();
+    let found = latest(&context, &context.current, 1_000_000).unwrap();
     assert_eq!(
         check_line("talanton", &context.current, found.as_ref()),
         "talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'"
@@ -289,9 +335,12 @@ fn quiet_run_keeps_the_notice_for_the_next_run() {
     let context = context(&fetch, "0.5.0");
     assert_eq!(daily_notice(&context, &path, 1_000_000, false), None);
     assert_eq!(State::load(&path).latest.as_deref(), Some("9.9.9"));
-    // A command that runs at the same time holds the lock: nothing happens.
+    // A command that runs at the same time holds the lock past the wait bound: nothing happens.
     let held = lock(&path.with_extension("lock")).unwrap().unwrap();
-    assert_eq!(daily_notice(&context, &path, 1_000_001, true), None);
+    assert_eq!(
+        daily_notice_with_wait(&context, &path, 1_000_001, true, Duration::from_millis(20)),
+        None
+    );
     assert!(lock(&path.with_extension("lock")).unwrap().is_none());
     drop(held);
     // A lock file that this user cannot write, such as one that root made,
@@ -303,6 +352,46 @@ fn quiet_run_keeps_the_notice_for_the_next_run() {
     assert!(lock(&file).unwrap().is_some());
     assert!(daily_notice(&context, &path, 1_000_001, true).is_some());
     assert_eq!(server.requests(), 2);
+}
+
+#[test]
+fn text_command_waits_for_concurrent_lookup_and_speaks_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STATE_FILE);
+    let lock_path = path.with_extension("lock");
+    let held = lock(&lock_path).unwrap().unwrap();
+
+    // Simulate a concurrent quiet run that finishes its lookup and drops the lock.
+    let writer_path = path.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        let state = State {
+            checked_at: 1_000_000,
+            latest: Some("9.9.9".into()),
+            noticed_at: 0,
+            failed: false,
+        };
+        state.save(&writer_path).unwrap();
+        drop(held);
+    });
+
+    let server = Server::new();
+    let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
+    let context = context(&fetch, "0.5.0");
+    let notice = daily_notice_with_wait(
+        &context,
+        &path,
+        1_000_000,
+        true,
+        Duration::from_millis(500),
+    );
+    handle.join().unwrap();
+    assert_eq!(
+        notice.as_deref(),
+        Some("talanton 9.9.9 is available (this is 0.5.0); run 'talanton update'")
+    );
+    // Reused the concurrent lookup's result without a second network request.
+    assert_eq!(server.requests(), 0);
 }
 
 #[test]

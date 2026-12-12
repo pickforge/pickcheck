@@ -1,0 +1,57 @@
+name: Refresh Update Manifest
+
+# Refreshes the signed `expires` timestamp on the latest published release's
+# `update.json` (90-day window) so clients never see an expired manifest while
+# no new version has shipped yet.
+on:
+  schedule:
+    - cron: "0 5 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends minisign >/dev/null
+      - name: Refresh and re-sign latest update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_KEY: ${{ secrets.TALANTON_UPDATE_KEY || secrets.PICKCHECK_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$UPDATE_KEY" ] || { echo "TALANTON_UPDATE_KEY (or PICKCHECK_UPDATE_KEY) is not set" >&2; exit 1; }
+          public=$(sed -n 's/^const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/cli/src/update.rs)
+          [ -n "$public" ] || { echo "cannot read PUBLIC_KEY from crates/cli/src/update.rs" >&2; exit 1; }
+
+          tag=$(gh release view --json tagName --jq .tagName)
+          version=${tag#v}
+          work=$(mktemp -d)
+          key="$RUNNER_TEMP/update.key"
+          trap 'rm -rf "$work" "$key"' EXIT
+
+          gh release download "$tag" --pattern "update.json" --pattern "update.json.minisig" --dir "$work"
+          minisign -V -P "$public" -m "$work/update.json" -x "$work/update.json.minisig"
+
+          manifest_version=$(jq -r '.version' "$work/update.json")
+          [ "$manifest_version" = "$version" ] || { echo "manifest version $manifest_version != tag $tag" >&2; exit 1; }
+
+          expires=$(( $(date -u +%s) + 90 * 24 * 60 * 60 ))
+          jq --argjson expires "$expires" '.expires = $expires' "$work/update.json" > "$work/update.json.next"
+          mv "$work/update.json.next" "$work/update.json"
+
+          (umask 077; printf '%s\n' "$UPDATE_KEY" > "$key")
+          minisign -S -s "$key" -m "$work/update.json" -t "talanton $version"
+          minisign -V -P "$public" -m "$work/update.json"
+          [ "$(sed -n 2p "$work/update.json.minisig" | base64 -d | head -c 2)" = ED ] \
+            || { echo "the signature is not prehashed" >&2; exit 1; }
+
+          gh release upload "$tag" "$work/update.json" "$work/update.json.minisig" --clobber
