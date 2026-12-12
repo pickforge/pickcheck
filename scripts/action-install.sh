@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs a pinned, SHA-256-verified PickCheck release binary for the GitHub Action.
+# Installs a pinned, SHA-256-verified Pickforge Talanton release binary for the GitHub Action.
+# Supports both `pickforge-talanton-<target>` and legacy `pickcheck-<target>` release archives.
 set -euo pipefail
 
 DEFAULT_RELEASE_BASE_URL="https://github.com/pickforge/pickcheck/releases/download"
@@ -35,13 +36,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-version="${PICKCHECK_VERSION:-}"
+version="${TALANTON_VERSION:-${PICKCHECK_VERSION:-}}"
 if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "error: version must be a pinned semver without leading 'v' (got '$version')" >&2
   exit 2
 fi
 
-pinned_sha256="${PICKCHECK_SHA256:-}"
+pinned_sha256="${TALANTON_SHA256:-${PICKCHECK_SHA256:-}}"
 if [ -n "$pinned_sha256" ] && ! [[ "$pinned_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
   echo "error: sha256 must be a 64-character hex digest" >&2
   exit 2
@@ -72,55 +73,6 @@ detect_arch() {
   esac
 }
 
-runner_os="$(detect_os)"
-runner_arch="$(detect_arch)"
-
-case "${runner_os}:${runner_arch}" in
-  Linux:X64)
-    target="x86_64-unknown-linux-gnu"
-    ext="tar.xz"
-    bin_name="pickcheck"
-    ;;
-  Linux:ARM64)
-    target="aarch64-unknown-linux-gnu"
-    ext="tar.xz"
-    bin_name="pickcheck"
-    ;;
-  macOS:X64)
-    target="x86_64-apple-darwin"
-    ext="tar.xz"
-    bin_name="pickcheck"
-    ;;
-  macOS:ARM64)
-    target="aarch64-apple-darwin"
-    ext="tar.xz"
-    bin_name="pickcheck"
-    ;;
-  Windows:X64)
-    target="x86_64-pc-windows-msvc"
-    ext="zip"
-    bin_name="pickcheck.exe"
-    ;;
-  *)
-    echo "error: no PickCheck release binary for ${runner_os}/${runner_arch}" >&2
-    exit 1
-    ;;
-esac
-
-archive="pickcheck-${target}.${ext}"
-release_url="${release_base_url%/}/v${version}"
-
-work_root="${RUNNER_TEMP:-/tmp}"
-if command -v cygpath >/dev/null 2>&1; then
-  work_root="$(cygpath -u "$work_root")"
-fi
-mkdir -p "$work_root"
-staging="$(mktemp -d "${work_root%/}/pickcheck-staging.XXXXXX")"
-cleanup() {
-  rm -rf "$staging"
-}
-trap cleanup EXIT
-
 fetch() {
   local url="$1"
   local out="$2"
@@ -143,8 +95,91 @@ sha256_of() {
   fi
 }
 
+find_unpacked_bin() {
+  local dir="$1"
+  local target="$2"
+  local ext="$3"
+  local candidates=()
+  if [ "$ext" = "zip" ]; then
+    candidates=(
+      "${dir}/talanton.exe"
+      "${dir}/pickforge-talanton-${target}/talanton.exe"
+      "${dir}/pickcheck.exe"
+      "${dir}/pickcheck-${target}/pickcheck.exe"
+    )
+  else
+    candidates=(
+      "${dir}/pickforge-talanton-${target}/talanton"
+      "${dir}/talanton"
+      "${dir}/pickcheck-${target}/pickcheck"
+      "${dir}/pickcheck"
+    )
+  fi
+  local path
+  for path in "${candidates[@]}"; do
+    if [ -f "$path" ] && [ ! -L "$path" ]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  done
+  return 1
+}
+
+runner_os="$(detect_os)"
+runner_arch="$(detect_arch)"
+
+case "${runner_os}:${runner_arch}" in
+  Linux:X64)
+    target="x86_64-unknown-linux-gnu"
+    ext="tar.xz"
+    bin_name="talanton"
+    ;;
+  Linux:ARM64)
+    target="aarch64-unknown-linux-gnu"
+    ext="tar.xz"
+    bin_name="talanton"
+    ;;
+  macOS:X64)
+    target="x86_64-apple-darwin"
+    ext="tar.xz"
+    bin_name="talanton"
+    ;;
+  macOS:ARM64)
+    target="aarch64-apple-darwin"
+    ext="tar.xz"
+    bin_name="talanton"
+    ;;
+  Windows:X64)
+    target="x86_64-pc-windows-msvc"
+    ext="zip"
+    bin_name="talanton.exe"
+    ;;
+  *)
+    echo "error: no Pickforge Talanton release binary for ${runner_os}/${runner_arch}" >&2
+    exit 1
+    ;;
+esac
+
+release_url="${release_base_url%/}/v${version}"
+
+work_root="${RUNNER_TEMP:-/tmp}"
+if command -v cygpath >/dev/null 2>&1; then
+  work_root="$(cygpath -u "$work_root")"
+fi
+mkdir -p "$work_root"
+staging="$(mktemp -d "${work_root%/}/talanton-staging.XXXXXX")"
+cleanup() {
+  rm -rf "$staging"
+}
+trap cleanup EXIT
+
+archive="pickforge-talanton-${target}.${ext}"
 archive_path="${staging}/${archive}"
-fetch "${release_url}/${archive}" "$archive_path"
+if ! fetch "${release_url}/${archive}" "$archive_path" 2>/dev/null; then
+  archive="pickcheck-${target}.${ext}"
+  archive_path="${staging}/${archive}"
+  fetch "${release_url}/${archive}" "$archive_path"
+fi
 
 if [ -n "$pinned_sha256" ]; then
   expected_sha="$(printf '%s' "$pinned_sha256" | tr '[:upper:]' '[:lower:]')"
@@ -187,13 +222,12 @@ if [ "$ext" = "zip" ]; then
     echo "error: cannot unpack ${archive}: unzip is not available" >&2
     exit 1
   fi
-  unpacked_bin="${unpack_dir}/${bin_name}"
 else
   tar --no-same-owner -xJf "$archive_path" -C "$unpack_dir"
-  unpacked_bin="${unpack_dir}/pickcheck-${target}/${bin_name}"
 fi
 
-if [ ! -f "$unpacked_bin" ] || [ -L "$unpacked_bin" ]; then
+unpacked_bin="$(find_unpacked_bin "$unpack_dir" "$target" "$ext" || true)"
+if [ -z "$unpacked_bin" ]; then
   echo "error: release archive ${archive} does not contain regular file ${bin_name}" >&2
   exit 1
 fi
@@ -202,7 +236,7 @@ if [ -n "$dest_dir" ]; then
   install_dir="$dest_dir"
   mkdir -p "$install_dir"
 else
-  install_dir="$(mktemp -d "${work_root%/}/pickcheck-bin.XXXXXX")"
+  install_dir="$(mktemp -d "${work_root%/}/talanton-bin.XXXXXX")"
 fi
 
 installed_bin="${install_dir}/${bin_name}"
@@ -212,8 +246,8 @@ if [ "$runner_os" != "Windows" ]; then
 fi
 
 actual_version="$("$installed_bin" --version | tr -d '\r')"
-if [ "$actual_version" != "pickcheck ${version}" ]; then
-  echo "error: installed binary reported '${actual_version}', expected 'pickcheck ${version}'" >&2
+if [ "$actual_version" != "talanton ${version}" ] && [ "$actual_version" != "pickcheck ${version}" ]; then
+  echo "error: installed binary reported '${actual_version}', expected 'talanton ${version}'" >&2
   exit 1
 fi
 

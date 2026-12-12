@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Runs PickCheck in SARIF mode for the composite GitHub Action.
+# Runs Pickforge Talanton in SARIF mode for the composite GitHub Action.
 # Exits 0 on exit codes 0 and 1 (recording the exit code in GITHUB_OUTPUT so
 # SARIF upload runs before the gate fails), and exits immediately on errors (2+).
 set -euo pipefail
 
-bin="${PICKCHECK_BIN:-}"
+bin="${TALANTON_BIN:-${PICKCHECK_BIN:-}}"
 if [ -z "$bin" ] || [ ! -x "$bin" ]; then
-  echo "error: PICKCHECK_BIN must point to an executable pickcheck binary" >&2
+  echo "error: TALANTON_BIN must point to an executable talanton binary" >&2
   exit 2
 fi
 
@@ -22,7 +22,7 @@ if [ -z "$base" ]; then
   exit 2
 fi
 
-sarif_file="${INPUT_SARIF_FILE:-pickcheck.sarif}"
+sarif_file="${INPUT_SARIF_FILE:-talanton.sarif}"
 if [ -z "$sarif_file" ] || [[ "$sarif_file" == *$'\n'* ]] || [[ "$sarif_file" == *$'\r'* ]]; then
   echo "error: sarif-file must be a single-line non-empty path" >&2
   exit 2
@@ -51,18 +51,18 @@ fi
 
 sarif_dir="$(dirname "$sarif_file")"
 mkdir -p "$sarif_dir"
-tmp_sarif="$(mktemp "${sarif_dir%/}/.pickcheck-sarif.XXXXXX")"
+tmp_sarif="$(mktemp "${sarif_dir%/}/.talanton-sarif.XXXXXX")"
 cleanup() {
   rm -f "$tmp_sarif"
 }
 trap cleanup EXIT
 
 rc=0
-PICKCHECK_NO_UPDATE_CHECK=1 "$bin" "${args[@]}" > "$tmp_sarif" || rc=$?
+TALANTON_NO_UPDATE_CHECK=1 PICKCHECK_NO_UPDATE_CHECK=1 "$bin" "${args[@]}" > "$tmp_sarif" || rc=$?
 
 if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
   if [ ! -s "$tmp_sarif" ]; then
-    echo "error: pickcheck produced an empty SARIF output" >&2
+    echo "error: talanton produced an empty SARIF output" >&2
     exit 2
   fi
   mv "$tmp_sarif" "$sarif_file"
