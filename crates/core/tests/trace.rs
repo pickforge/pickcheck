@@ -194,6 +194,15 @@ fn a_sequence_sits_at_its_operator() {
             (5, 15, "sequence &&"),
         ]
     );
+    let csharp = "class T {\n    bool F(bool? a, bool b, bool c) {\n        return (a ??\n            b) &&\n            c || false;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::CSharp, csharp),
+        [
+            (3, 19, "sequence ??"),
+            (4, 16, "sequence &&"),
+            (5, 15, "sequence ||"),
+        ]
+    );
 }
 
 #[test]
@@ -209,6 +218,11 @@ fn a_logical_assignment_sits_at_its_operator() {
     );
     let dart = "void f(int? a, int b) {\n  a\n      ??= b;\n  a = b;\n}\n";
     assert_eq!(positions(Language::Dart, dart), [(3, 7, "sequence ??=")]);
+    let csharp = "class T {\n    void F(ref int? a, int b) {\n        a\n            ??= b;\n        a = b;\n    }\n}\n";
+    assert_eq!(
+        positions(Language::CSharp, csharp),
+        [(4, 13, "sequence ??=")]
+    );
 }
 
 #[test]
@@ -241,6 +255,11 @@ fn an_else_sits_at_its_keyword() {
     let java = "class T {\n    int f(boolean a, boolean b) {\n        if (a) {\n            return 1;\n        } else if (b) {\n            return 2;\n        } else {\n            return 3;\n        }\n    }\n}\n";
     assert_eq!(
         positions(Language::Java, java),
+        [(3, 9, "if"), (5, 11, "else if"), (7, 11, "else")]
+    );
+    let csharp = "class T {\n    int F(bool a, bool b) {\n        if (a) {\n            return 1;\n        } else if (b) {\n            return 2;\n        } else {\n            return 3;\n        }\n    }\n}\n";
+    assert_eq!(
+        positions(Language::CSharp, csharp),
         [(3, 9, "if"), (5, 11, "else if"), (7, 11, "else")]
     );
 }

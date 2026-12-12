@@ -10,7 +10,7 @@ use std::{
 use libfuzzer_sys::fuzz_target;
 use pickcheck_core::{Language, parse_source};
 
-const LANGUAGES: [Language; 12] = [
+const LANGUAGES: [Language; 13] = [
     Language::JavaScript,
     Language::TypeScript,
     Language::Tsx,
@@ -23,6 +23,7 @@ const LANGUAGES: [Language; 12] = [
     Language::Kotlin,
     Language::Swift,
     Language::Java,
+    Language::CSharp,
 ];
 
 /// Compile-time check so adding a `Language` variant requires updating `LANGUAGES`.
@@ -38,7 +39,8 @@ const _: fn(Language) = |language| match language {
     | Language::Shell
     | Language::Kotlin
     | Language::Swift
-    | Language::Java => {}
+    | Language::Java
+    | Language::CSharp => {}
 };
 
 /// Matches `crates/core/src/language.rs`'s measurement stack guarantee without

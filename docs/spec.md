@@ -347,6 +347,16 @@ Java:
 | labeled jump | `break_statement` and `continue_statement` with an `identifier` child |
 | sequence | `binary_expression` with `&&` or `\|\|` |
 
+C#:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `for_statement`, `foreach_statement` (`for`), `while_statement`, `do_statement` (`do`), `switch_statement` (`switch`), `switch_expression` (`switch`), `catch_clause`, `conditional_expression` (`ternary`) |
+| header | `condition` of `if_statement`, `while_statement`, `do_statement`, `conditional_expression`; `initializer`, `condition`, and `update` of `for_statement`; `left` and `right` of `foreach_statement`; `value` of `switch_statement`; subject expression (first named child) of `switch_expression`; `catch_declaration` and `catch_filter_clause` of `catch_clause` |
+| else if / else | `if_statement` in `alternative` of an `if_statement` / any other `alternative` |
+| flat | `goto_statement` (`goto`) |
+| sequence | `binary_expression` with `&&`, `\|\|`, or `??`; `assignment_expression` with `??=` |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -439,14 +449,16 @@ arrow functions, closures/lambdas, Python `def`/`async def`, Rust `fn` and
 closures, Go `func` and function literals, Dart functions/methods/closures,
 Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas,
 Swift functions/methods/initializers/deinitializers/computed properties/accessors/observers/closures,
-Java methods/constructors/compact constructors/static initializers/lambdas.
+Java methods/constructors/compact constructors/static initializers/lambdas,
+C# methods/constructors/destructors/operators/local functions/accessors/expression-bodied properties and indexers/lambdas/anonymous methods.
 
 Names:
 
 - named function/method → `name`; methods → `Type.name` when the type is known.
   The type is the enclosing class, Dart mixin, extension, or extension type,
   Python class, Rust `impl` target, Go receiver, Kotlin class/object/companion object,
-  Swift class/struct/enum/actor/extension/protocol, or Java class/interface/enum/record/annotation type
+  Swift class/struct/enum/actor/extension/protocol, Java class/interface/enum/record/annotation type,
+  or C# class/struct/interface/record/enum
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -472,6 +484,7 @@ are included in the parent's `lines`.
 | Kotlin | `.kt .kts` | tree-sitter-kotlin-sg |
 | Swift | `.swift` | tree-sitter-swift |
 | Java | `.java` | tree-sitter-java |
+| C# | `.cs` | tree-sitter-c-sharp |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -619,6 +632,20 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   chains, and counts each `case` `switch_label` for `complexity` (`default` adds
   0); `try_statement` and `try_with_resources_statement` open `depth` while
   `finally_clause` and `assert_statement` add 0.
+- C#: measures concrete `method_declaration`, `constructor_declaration`,
+  `destructor_declaration` (named `destructor`), `operator_declaration` and
+  `conversion_operator_declaration` (named `operator`), `local_function_statement`,
+  concrete `accessor_declaration` (`get`/`set`/`init`/`add`/`remove`),
+  expression-bodied `property_declaration` and `indexer_declaration` (named `this`),
+  `lambda_expression`, and `anonymous_method_expression` units; abstract,
+  interface, extern, partial, and bodyless auto-accessor declarations are skipped.
+  `params` parameter arrays count as one parameter and default parameter values
+  are excluded from the body walk. `switch_statement` counts each `case`
+  `switch_section` (`default` adds 0); `switch_expression` breaks outer `bool_ops`
+  chains and counts each `switch_expression_arm` except an unguarded `_` discard.
+  `??` and `??=` count as boolean operators, while null-conditional `?.` / `?[]`,
+  `finally_clause`, and `using_statement` add 0; `goto_statement` adds flat 1 to
+  `cognitive`.
 
 ## CLI
 
@@ -776,7 +803,7 @@ DETAILS pickcheck check --changed --verbose <file>
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
   line, or that has a known source-code extension with no grammar (`.c .cc .cpp
-  .h .hpp .cs .rb .php .scala .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or
+  .h .hpp .rb .php .scala .lua .zig .m .mm .ex .exs .hs .clj .pl .r`), or
   that cannot be decoded as UTF-8, or that has a unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
   be read never aborts the scan.
@@ -1673,7 +1700,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, Java, C#, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A

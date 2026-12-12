@@ -41,6 +41,7 @@ fixtures=(
   "9:tests/fixtures/kotlin/fixture.kt"
   "10:tests/fixtures/swift/fixture.swift"
   "11:tests/fixtures/java/fixture.java"
+  "12:tests/fixtures/csharp/fixture.cs"
 )
 
 for entry in "${fixtures[@]}"; do

@@ -2,6 +2,7 @@
 //! `LanguageDef` data table read by the metric walkers in `language.rs` and
 //! `cognitive.rs`.
 
+mod csharp;
 mod dart;
 mod go;
 mod java;
@@ -69,6 +70,9 @@ pub(crate) struct LanguageDef {
     /// Declarations matching a pair without that child (abstract/interface
     /// signatures, modifier-only accessors) are skipped as bodyless.
     pub(crate) body_child_kinds: &'static [(&'static str, &'static str)],
+    /// Function kinds that require a `body` field to be measured (abstract,
+    /// interface, extern, partial, or bodyless accessor declarations omit it).
+    pub(crate) body_field_required_kinds: &'static [&'static str],
     pub(crate) method_kinds: &'static [&'static str],
     /// Function kinds that count as methods when enclosed by `type_owner_kinds`.
     pub(crate) method_in_type_kinds: &'static [&'static str],
@@ -167,6 +171,7 @@ impl LanguageDef {
         widget_depth: false,
         function_kinds: &[],
         body_child_kinds: &[],
+        body_field_required_kinds: &[],
         method_kinds: &[],
         method_in_type_kinds: &[],
         type_owner_kinds: &[],
@@ -209,7 +214,7 @@ impl LanguageDef {
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 12;
+pub(crate) const COUNT: usize = 13;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -224,6 +229,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &kotlin::DEF,
     &swift::DEF,
     &java::DEF,
+    &csharp::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -266,7 +272,8 @@ mod tests {
                 | Language::Shell
                 | Language::Kotlin
                 | Language::Swift
-                | Language::Java => true,
+                | Language::Java
+                | Language::CSharp => true,
             };
             assert!(matched);
             for ext in def.extensions {
