@@ -1,7 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
@@ -263,24 +264,192 @@ impl CommitConfigs {
         false
     }
 
-    /// The nearest config from `start` up to the root, labelled
-    /// `<commit>:<path>`.
-    fn nearest(&self, start: &Path) -> Result<Option<(PathBuf, String)>> {
-        for directory in lookup_directory(start).ancestors() {
+    /// The nearest config directory from `dir` up to the root, relative to
+    /// the repository root.
+    fn nearest_dir(&self, dir: &Path) -> Result<Option<PathBuf>> {
+        for directory in dir.ancestors() {
             let Ok(relative) = directory.strip_prefix(&self.repo_root) else {
                 break;
             };
             let label = format!("{}:{}", self.commit, relative.join(REPO_CONFIG).display());
-            let bytes = match self.entries.get(relative) {
+            match self.entries.get(relative) {
                 Some(TreeFile::Missing) => continue,
-                Some(TreeFile::Content(bytes)) => bytes,
+                Some(TreeFile::Content(_)) => return Ok(Some(relative.to_path_buf())),
                 Some(TreeFile::Unresolved) | None => bail!("cannot read config {label}"),
-            };
-            let text = String::from_utf8(bytes.clone())
-                .with_context(|| format!("invalid JSON in {label}"))?;
-            return Ok(Some((PathBuf::from(label), text)));
+            }
         }
         Ok(None)
+    }
+
+    /// Reads a config entry returned by `nearest_dir`, labelled
+    /// `<commit>:<path>`.
+    fn read_entry(&self, relative: &Path) -> Result<(PathBuf, String)> {
+        let label = format!("{}:{}", self.commit, relative.join(REPO_CONFIG).display());
+        let Some(TreeFile::Content(bytes)) = self.entries.get(relative) else {
+            bail!("cannot read config {label}");
+        };
+        let text = String::from_utf8(bytes.clone())
+            .with_context(|| format!("invalid JSON in {label}"))?;
+        Ok((PathBuf::from(label), text))
+    }
+
+    /// The nearest config from `start` up to the root, labelled
+    /// `<commit>:<path>`.
+    fn nearest(&self, start: &Path) -> Result<Option<(PathBuf, String)>> {
+        self.nearest_dir(lookup_directory(start))?
+            .map(|relative| self.read_entry(&relative))
+            .transpose()
+    }
+}
+
+/// A resolved configuration with precompiled `ignore` and `tests.patterns`
+/// matchers, shared across files that resolve to the same `.pickcheck.json`.
+pub(crate) struct ResolvedConfig {
+    pub(crate) config: Config,
+    pub(crate) ignore: GlobSet,
+    pub(crate) tests: GlobSet,
+}
+
+impl ResolvedConfig {
+    fn from_config(config: Config) -> Result<Self> {
+        let ignore = Config::matcher(&config.ignore)?;
+        let tests = Config::matcher(&config.tests.patterns)?;
+        Ok(Self {
+            config,
+            ignore,
+            tests,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ConfigSource {
+    None,
+    File(PathBuf),
+    Commit(PathBuf),
+}
+
+/// Caches built-in/user config layers, per-directory `.pickcheck.json`
+/// lookups, and compiled `GlobSet` matchers for the lifetime of a single scan.
+pub(crate) struct ConfigCache<'a> {
+    base: Value,
+    explicit: Option<Arc<ResolvedConfig>>,
+    commit_configs: Option<&'a CommitConfigs>,
+    by_source: HashMap<ConfigSource, Arc<ResolvedConfig>>,
+    by_dir: HashMap<PathBuf, Arc<ResolvedConfig>>,
+}
+
+impl<'a> ConfigCache<'a> {
+    pub(crate) fn new(
+        explicit: Option<&Path>,
+        commit_configs: Option<&'a CommitConfigs>,
+    ) -> Result<Self> {
+        let (base, _) = user_layers()?;
+        let explicit = match (commit_configs, explicit) {
+            (None, Some(path)) => {
+                let mut value = base.clone();
+                merge_file(&mut value, path)?;
+                let config = resolve(value, Vec::new())?.config;
+                Some(Arc::new(ResolvedConfig::from_config(config)?))
+            }
+            _ => None,
+        };
+        Ok(Self {
+            base,
+            explicit,
+            commit_configs,
+            by_source: HashMap::new(),
+            by_dir: HashMap::new(),
+        })
+    }
+
+    pub(crate) fn for_path(
+        &mut self,
+        path: &Path,
+        known_file: bool,
+    ) -> Result<Arc<ResolvedConfig>> {
+        if let Some(resolved) = &self.explicit {
+            return Ok(Arc::clone(resolved));
+        }
+        let dir = if known_file {
+            path.parent().unwrap_or(path)
+        } else {
+            lookup_directory(path)
+        };
+        self.for_dir(dir)
+    }
+
+    pub(crate) fn for_dir(&mut self, dir: &Path) -> Result<Arc<ResolvedConfig>> {
+        if let Some(resolved) = &self.explicit {
+            return Ok(Arc::clone(resolved));
+        }
+        if let Some(cached) = self.by_dir.get(dir) {
+            return Ok(Arc::clone(cached));
+        }
+        if let Some(configs) = self.commit_configs
+            && dir.starts_with(&configs.repo_root)
+        {
+            let source = match configs.nearest_dir(dir)? {
+                Some(relative) => ConfigSource::Commit(relative),
+                None => configs
+                    .repo_root
+                    .parent()
+                    .and_then(nearest_repo_config)
+                    .map_or(ConfigSource::None, ConfigSource::File),
+            };
+            let resolved = self.resolve_source(&source)?;
+            self.by_dir.insert(dir.to_path_buf(), Arc::clone(&resolved));
+            return Ok(resolved);
+        }
+        self.for_working_dir(dir)
+    }
+
+    fn for_working_dir(&mut self, dir: &Path) -> Result<Arc<ResolvedConfig>> {
+        let mut visited = Vec::new();
+        let mut hit = None;
+        let mut source = ConfigSource::None;
+        for ancestor in dir.ancestors() {
+            if let Some(cached) = self.by_dir.get(ancestor) {
+                hit = Some(Arc::clone(cached));
+                break;
+            }
+            visited.push(ancestor.to_path_buf());
+            let candidate = ancestor.join(REPO_CONFIG);
+            if candidate.is_file() {
+                source = ConfigSource::File(candidate);
+                break;
+            }
+        }
+        let resolved = match hit {
+            Some(cached) => cached,
+            None => self.resolve_source(&source)?,
+        };
+        for ancestor in visited {
+            self.by_dir.insert(ancestor, Arc::clone(&resolved));
+        }
+        Ok(resolved)
+    }
+
+    fn resolve_source(&mut self, source: &ConfigSource) -> Result<Arc<ResolvedConfig>> {
+        if let Some(cached) = self.by_source.get(source) {
+            return Ok(Arc::clone(cached));
+        }
+        let mut value = self.base.clone();
+        match source {
+            ConfigSource::None => {}
+            ConfigSource::File(path) => merge_file(&mut value, path)?,
+            ConfigSource::Commit(relative) => {
+                let configs = self
+                    .commit_configs
+                    .expect("commit source requires CommitConfigs");
+                let (label, text) = configs.read_entry(relative)?;
+                merge_text(&mut value, &text, &label)?;
+            }
+        }
+        let config = resolve(value, Vec::new())?.config;
+        let resolved = Arc::new(ResolvedConfig::from_config(config)?);
+        self.by_source.insert(source.clone(), Arc::clone(&resolved));
+        Ok(resolved)
     }
 }
 
@@ -984,6 +1153,62 @@ mod tests {
             error.to_string(),
             format!("invalid JSON in {broken}:{REPO_CONFIG}")
         );
+    }
+
+    #[test]
+    fn config_cache_reuses_resolved_configs_across_directories_and_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::physical(dir.path());
+        let nested = root.join("packages").join("sub");
+        let deep = nested.join("src");
+        let sibling = root.join("other");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(root.join(REPO_CONFIG), r#"{"limits":{"depth":2}}"#).unwrap();
+        fs::write(nested.join(REPO_CONFIG), r#"{"limits":{"params":1}}"#).unwrap();
+
+        let mut cache = ConfigCache::new(None, None).unwrap();
+        let deep_a = cache.for_path(&deep.join("a.rs"), true).unwrap();
+        let deep_b = cache.for_path(&deep.join("b.rs"), true).unwrap();
+        let nested_cfg = cache.for_dir(&nested).unwrap();
+        assert!(Arc::ptr_eq(&deep_a, &deep_b));
+        assert!(Arc::ptr_eq(&deep_a, &nested_cfg));
+        assert_eq!(deep_a.config.limits.params, Some(1));
+
+        let root_cfg = cache.for_dir(&root).unwrap();
+        let sibling_cfg = cache.for_path(&sibling.join("c.rs"), true).unwrap();
+        assert!(Arc::ptr_eq(&root_cfg, &sibling_cfg));
+        assert_eq!(root_cfg.config.limits.depth, Some(2));
+
+        let explicit_path = root.join("custom.json");
+        fs::write(&explicit_path, r#"{"limits":{"lines":42}}"#).unwrap();
+        let mut explicit = ConfigCache::new(Some(&explicit_path), None).unwrap();
+        let e1 = explicit.for_dir(&root).unwrap();
+        let e2 = explicit.for_path(&deep.join("a.rs"), true).unwrap();
+        assert!(Arc::ptr_eq(&e1, &e2));
+        assert_eq!(e1.config.limits.lines, Some(42));
+
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "initial"]);
+        let commit = git(&root, &["rev-parse", "HEAD"]);
+        fs::write(root.join(REPO_CONFIG), r#"{"limits":{"depth":9}}"#).unwrap();
+
+        let starts = [root.clone(), deep.join("a.rs")];
+        let commit_configs = CommitConfigs::read(&root, &commit, &starts).unwrap();
+        let mut commit_cache = ConfigCache::new(None, Some(&commit_configs)).unwrap();
+        let c_root = commit_cache.for_dir(&root).unwrap();
+        let c_deep = commit_cache.for_path(&deep.join("a.rs"), true).unwrap();
+        let c_deep_again = commit_cache.for_path(&deep.join("b.rs"), true).unwrap();
+        assert_eq!(c_root.config.limits.depth, Some(2));
+        assert_eq!(c_deep.config.limits.params, Some(1));
+        assert!(Arc::ptr_eq(&c_deep, &c_deep_again));
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_cfg = commit_cache.for_dir(outside.path()).unwrap();
+        assert_eq!(outside_cfg.config.limits.depth, Some(4));
     }
 
     #[test]

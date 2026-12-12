@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use globset::GlobSet;
 use ignore::WalkBuilder;
 use serde::Serialize;
 
@@ -13,8 +14,9 @@ use crate::{
     BaseBlob, ChangedFiles, CommitConfigs, Config, FunctionMetrics, Language, Limits, LineRange,
     Metric, ParsedSource,
     baseline::{self, MetricValues, Pairing, Status, UnitChange},
+    config::ConfigCache,
     diff::{physical, repository_root},
-    load_config, load_config_at, parse_source,
+    load_config, parse_source,
 };
 
 /// The scan note of a diff that changes a `.pickcheck.json`, when the
@@ -77,6 +79,7 @@ pub struct ScanOptions<'a> {
 pub(crate) struct ScanFile {
     pub(crate) path: PathBuf,
     explicit: bool,
+    known_file: bool,
 }
 
 /// One scanned source file and what decides its violations.
@@ -119,11 +122,12 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
     };
     let roots = scan_roots(options);
     let match_base = match_base(options, &roots)?;
+    let mut configs = ConfigCache::new(options.explicit_config, options.commit_configs)?;
     let files = if let Some(changed) = options.changed.filter(|changed| !changed.fallback) {
         collect_changed_files(changed, &roots, !options.paths.is_empty())?
     } else {
-        let base_config = load_config(options.cwd, options.explicit_config)?.config;
-        collect_files(&roots, &match_base, &base_config, &[])?
+        let base_config = configs.for_dir(options.cwd)?;
+        collect_files(&roots, &match_base, &base_config.ignore, &[])?
     };
     let mut result = ScanResult::default();
     if let Some(configs) = options.commit_configs {
@@ -135,7 +139,7 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
         result.notes.push(CONFIG_CHANGED_NOTE.to_owned());
     }
     for file in files {
-        scan_file(&file, &match_base, options, &mut result)?;
+        scan_file(&file, &match_base, options, &mut configs, &mut result)?;
     }
     result
         .violations
@@ -239,6 +243,7 @@ fn collect_changed_files(
         .map(|path| ScanFile {
             path,
             explicit: false,
+            known_file: false,
         })
         .collect::<Vec<_>>();
     files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -251,16 +256,16 @@ fn collect_changed_files(
 pub(crate) fn collect_files(
     roots: &[PathBuf],
     base: &Path,
-    config: &Config,
+    ignores: &GlobSet,
     prune: &[PathBuf],
 ) -> Result<Vec<ScanFile>> {
-    let ignores = Config::matcher(&config.ignore)?;
     let mut files = Vec::new();
     for root in roots {
         if root.is_file() {
             files.push(ScanFile {
                 path: root.clone(),
                 explicit: true,
+                known_file: true,
             });
             continue;
         }
@@ -282,6 +287,7 @@ pub(crate) fn collect_files(
                 files.push(ScanFile {
                     path: entry.into_path(),
                     explicit: false,
+                    known_file: true,
                 });
             }
         }
@@ -295,12 +301,13 @@ fn scan_file(
     file: &ScanFile,
     match_base: &Path,
     options: &ScanOptions<'_>,
+    configs: &mut ConfigCache<'_>,
     result: &mut ScanResult,
 ) -> Result<()> {
     let display = relative(options.cwd, &file.path);
     let matched_path = relative(match_base, &file.path);
-    let config = file_config(&file.path, options)?;
-    if Config::matcher(&config.ignore)?.is_match(&matched_path) {
+    let resolved = configs.for_path(&file.path, file.known_file)?;
+    if resolved.ignore.is_match(&matched_path) {
         return Ok(());
     }
     let Some(language) = Language::from_path(&file.path) else {
@@ -333,8 +340,8 @@ fn scan_file(
         display: &display,
         matched: &matched_path,
         language,
-        config: &config,
-        test_file: Config::matcher(&config.tests.patterns)?.is_match(&matched_path),
+        config: &resolved.config,
+        test_file: resolved.tests.is_match(&matched_path),
     };
     let spans = changed_spans(&matched_path, options.changed);
     let compared = options.changed.filter(|changed| changed.base.is_some());
@@ -436,14 +443,6 @@ fn keep_untouched_changes(
             .functions
             .push((file.display.to_path_buf(), parsed.functions[index].clone()));
     }
-}
-
-fn file_config(path: &Path, options: &ScanOptions<'_>) -> Result<Config> {
-    let resolution = match options.commit_configs {
-        Some(configs) => load_config_at(path, configs)?,
-        None => load_config(path, options.explicit_config)?,
-    };
-    Ok(resolution.config)
 }
 
 /// The working-tree file whose violations are compared with the base.
