@@ -2137,6 +2137,7 @@ fn hook_without_stderr(state: &Path, input: &Value) -> Output {
         command
     };
     let mut child = command
+        .env("TALANTON_HOME", state)
         .env("PICKCHECK_HOME", state)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2155,6 +2156,7 @@ fn traced(state: &TempDir, input: &Value) -> (Output, Vec<String>) {
     let _ = fs::remove_file(&trace);
     let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
         .args(["hook", "claude"])
+        .env("TALANTON_HOME", state.path())
         .env("PICKCHECK_HOME", state.path())
         .env("GIT_TRACE", &trace)
         .stdin(Stdio::piped())
@@ -2346,6 +2348,7 @@ fn hook_at(state: &Path, harness: &str, input: &Value) -> Output {
 fn spawn_hook(state: &Path, harness: &str) -> Child {
     Command::new(env!("CARGO_BIN_EXE_pickcheck"))
         .args(["hook", harness])
+        .env("TALANTON_HOME", state)
         .env("PICKCHECK_HOME", state)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2357,6 +2360,8 @@ fn spawn_hook(state: &Path, harness: &str) -> Child {
 fn command(cwd: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pickcheck"))
         .current_dir(cwd)
+        .env_remove("TALANTON_HOME")
+        .env_remove("PICKCHECK_HOME")
         .args(args)
         .output()
         .unwrap()
@@ -2722,6 +2727,7 @@ fn session_hook_reads_user_config_through_snapshot() {
     let input = json!({"hook_event_name":"Stop", "session_id":"user-snap", "cwd":root});
     let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
         .args(["hook", "claude"])
+        .env("TALANTON_HOME", state.path())
         .env("PICKCHECK_HOME", state.path())
         .env("XDG_CONFIG_HOME", xdg.path())
         .stdin(Stdio::piped())
@@ -2786,6 +2792,7 @@ fn stop_propagates_ls_files_failure_with_session_fallback_note() {
     let stop_input = json!({"hook_event_name":"Stop", "session_id":"ls-files-err", "cwd":root});
     let mut child = Command::new(env!("CARGO_BIN_EXE_pickcheck"))
         .args(["hook", "claude"])
+        .env("TALANTON_HOME", state.path())
         .env("PICKCHECK_HOME", state.path())
         .env("PATH", path_env)
         .stdin(Stdio::piped())
@@ -2809,5 +2816,64 @@ fn stop_propagates_ls_files_failure_with_session_fallback_note() {
     assert!(
         stderr.contains("injected ls-files failure"),
         "expected ls-files error details in fallback note, stderr={stderr}"
+    );
+}
+
+#[test]
+fn session_stop_emits_dual_config_note_and_names_reformatted_legacy_config() {
+    // S3: both `.talanton.json` and `.pickcheck.json` committed -> Stop snapshot scan emits dual-config note.
+    let (dir, state) = repo(&[
+        ("a.js", &simple("a")),
+        (".talanton.json", r#"{"limits":{"params":2}}"#),
+        (".pickcheck.json", r#"{"limits":{"params":6}}"#),
+    ]);
+    let root = dir.path();
+    start(&state, root, "dual-snap");
+    fs::write(root.join("a.js"), params("bad", 3)).unwrap();
+    let reason = block_reason(&stop(&state, root, "dual-snap"));
+    assert!(
+        reason.contains("both .talanton.json and .pickcheck.json exist"),
+        "reason: {reason}"
+    );
+
+    // S2: reformatting `.pickcheck.json` without changing values names `.pickcheck.json`, not `.talanton.json`.
+    let (dir2, state2) = repo(&[
+        ("a.js", &simple("a")),
+        (".pickcheck.json", r#"{"limits":{"params":2}}"#),
+    ]);
+    let root2 = dir2.path();
+    start(&state2, root2, "reformat-legacy");
+    fs::write(
+        root2.join(".pickcheck.json"),
+        "{\n  \"limits\": {\n    \"params\": 2\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(root2.join("a.js"), params("bad", 3)).unwrap();
+    let reason2 = block_reason(&stop(&state2, root2, "reformat-legacy"));
+    assert!(
+        reason2.contains(".pickcheck.json changed in this diff"),
+        "reason2: {reason2}"
+    );
+    assert!(
+        !reason2.contains(".talanton.json changed"),
+        "reason2: {reason2}"
+    );
+
+    // S3 (parent): both configs above repo_root with none inside -> Stop snapshot emits dual-config note.
+    let outer = tempfile::tempdir().unwrap();
+    fs::write(outer.path().join(".talanton.json"), r#"{"limits":{"params":2}}"#).unwrap();
+    fs::write(outer.path().join(".pickcheck.json"), r#"{"limits":{"params":6}}"#).unwrap();
+    let nested = outer.path().join("repo");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("a.js"), simple("a")).unwrap();
+    init_repo(&nested);
+    commit_all(&nested, "initial");
+    let state3 = tempfile::tempdir().unwrap();
+    start(&state3, &nested, "parent-dual");
+    fs::write(nested.join("a.js"), params("bad", 3)).unwrap();
+    let reason3 = block_reason(&stop(&state3, &nested, "parent-dual"));
+    assert!(
+        reason3.contains("both ") && reason3.contains(".talanton.json and ") && reason3.contains(".pickcheck.json exist"),
+        "reason3: {reason3}"
     );
 }

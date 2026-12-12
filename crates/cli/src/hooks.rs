@@ -7,10 +7,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use pickcheck_core::{
-    BaseReads, CONFIG_CHANGED_NOTE, ChangedFiles, CommitConfigs, Config, DiffStatus, LineRange,
-    Pathspec, Repository, ScanOptions, ScanResult, config_changed, diff_spans, diff_status,
-    is_plainly_tracked, load_config, load_config_at, merge_base_with_head, physical,
-    plainly_tracked_files, repository, resolve_path, scan, unmerged_files, untracked_files,
+    BaseReads, ChangedFiles, CommitConfigs, Config, DiffStatus, LEGACY_REPO_CONFIG, LineRange,
+    Pathspec, REPO_CONFIG, Repository, ScanOptions, ScanResult, changed_config_name,
+    config_changed, diff_spans, diff_status, is_plainly_tracked, load_config, load_config_at,
+    merge_base_with_head, physical, plainly_tracked_files, repository, resolve_path, scan,
+    unmerged_files, untracked_files,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -223,8 +224,23 @@ enum Side {
 }
 
 /// The first note of a block reason from the working-tree configs.
-const WORKING_TREE_NOTE: &str =
-    ".pickcheck.json changed in this diff; the working-tree config also applies";
+fn working_tree_note(mode: &Mode) -> String {
+    let name = match mode {
+        Mode::Session(session) => session
+            .configs
+            .as_ref()
+            .and_then(CommitConfigs::changed_config_name)
+            .or_else(|| changed_config_name(&session.changes))
+            .unwrap_or(REPO_CONFIG),
+        _ => REPO_CONFIG,
+    };
+    format!("{name} changed in this diff; the working-tree config also applies")
+}
+
+fn is_plain_config_changed_note(note: &str) -> bool {
+    note == format!("{REPO_CONFIG} changed in this diff")
+        || note == format!("{LEGACY_REPO_CONFIG} changed in this diff")
+}
 
 struct Gate {
     mode: Mode,
@@ -308,12 +324,16 @@ impl Gate {
         if !result.violations.iter().any(|item| scope.fails(item)) {
             return Ok(None);
         }
-        let working_tree = (side == Side::WorkingTree).then_some(WORKING_TREE_NOTE);
+        let working_tree = (side == Side::WorkingTree).then(|| working_tree_note(&self.mode));
         let scan_notes = scan_notes
             .iter()
             .map(String::as_str)
-            .filter(|note| working_tree.is_none() || *note != CONFIG_CHANGED_NOTE);
-        let notes = self.notes.iter().map(String::as_str).chain(working_tree);
+            .filter(|note| working_tree.is_none() || !is_plain_config_changed_note(note));
+        let notes = self
+            .notes
+            .iter()
+            .map(String::as_str)
+            .chain(working_tree.as_deref());
         let notes = notes
             .chain(scan_notes)
             .map(|note| format!("note: {note}\n"));
@@ -783,7 +803,9 @@ fn session_diff(
 fn pathspec_bytes(spec: Pathspec<'_>) -> usize {
     match spec {
         Pathspec::File(path) => ":(literal)".len() + path.as_os_str().len() + 3,
-        Pathspec::RepoConfigs => ":(glob)**/.pickcheck.json".len() + 3,
+        Pathspec::RepoConfigs => {
+            ":(glob)**/.talanton.json".len() + 3 + ":(glob)**/.pickcheck.json".len() + 3
+        }
     }
 }
 
@@ -921,18 +943,32 @@ fn emit_feedback(harness: Harness, reason: &str, stop: bool) -> Result<u8> {
 }
 
 pub fn state_dir() -> Result<PathBuf> {
-    state_dir_from(env::var_os("PICKCHECK_HOME"), dirs::home_dir())
+    state_dir_from(
+        env::var_os("TALANTON_HOME"),
+        env::var_os("PICKCHECK_HOME"),
+        dirs::home_dir(),
+    )
 }
 
 fn state_dir_from(
+    talanton_home: Option<std::ffi::OsString>,
     pickcheck_home: Option<std::ffi::OsString>,
     home: Option<PathBuf>,
 ) -> Result<PathBuf> {
-    if let Some(path) = pickcheck_home {
+    if let Some(path) = talanton_home.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    if let Some(path) = pickcheck_home.filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     let home = home.context("cannot determine home directory")?;
-    Ok(home.join(".pickforge").join("pickcheck"))
+    let talanton = home.join(".pickforge").join("talanton");
+    let legacy = home.join(".pickforge").join("pickcheck");
+    if !talanton.exists() && legacy.exists() {
+        Ok(legacy)
+    } else {
+        Ok(talanton)
+    }
 }
 
 /// The physical working directory, so the config lookup for the loop guard
@@ -1115,17 +1151,38 @@ mod tests {
     }
 
     #[test]
-    fn state_dir_prefers_pickcheck_home_then_platform_home() {
-        let home = PathBuf::from("home");
+    fn state_dir_prefers_env_then_existing_legacy_then_talanton_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
         assert_eq!(
-            state_dir_from(Some("override".into()), Some(home.clone())).unwrap(),
-            Path::new("override")
+            state_dir_from(
+                Some("t-override".into()),
+                Some("p-override".into()),
+                Some(home.clone())
+            )
+            .unwrap(),
+            Path::new("t-override")
         );
         assert_eq!(
-            state_dir_from(None, Some(home)).unwrap(),
-            Path::new("home").join(".pickforge").join("pickcheck")
+            state_dir_from(None, Some("p-override".into()), Some(home.clone())).unwrap(),
+            Path::new("p-override")
         );
-        let error = state_dir_from(None, None).unwrap_err();
+        assert_eq!(
+            state_dir_from(None, None, Some(home.clone())).unwrap(),
+            home.join(".pickforge").join("talanton")
+        );
+        // Existing legacy state directory is kept without silent migration.
+        let legacy = home.join(".pickforge").join("pickcheck");
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            state_dir_from(None, None, Some(home.clone())).unwrap(),
+            legacy
+        );
+        // Once ~/.pickforge/talanton exists, it takes precedence.
+        let talanton = home.join(".pickforge").join("talanton");
+        fs::create_dir_all(&talanton).unwrap();
+        assert_eq!(state_dir_from(None, None, Some(home)).unwrap(), talanton);
+        let error = state_dir_from(None, None, None).unwrap_err();
         assert_eq!(error.to_string(), "cannot determine home directory");
     }
 

@@ -18,8 +18,9 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use pickcheck_core::{
-    ScanOptions, Status, Violation, changed_files, changed_files_since, coverage_unknowns,
-    grammar_inventory, load_config, on_measurement_stack, physical, repository_root, scan,
+    LEGACY_REPO_CONFIG, REPO_CONFIG, ScanOptions, Status, Violation, changed_files,
+    changed_files_since, coverage_unknowns, grammar_inventory, load_config, on_measurement_stack,
+    physical, repository_root, scan,
 };
 use serde::Serialize;
 
@@ -481,16 +482,25 @@ fn print_json(
 }
 
 fn init() -> Result<u8> {
-    let path = env::current_dir()?.join(".pickcheck.json");
+    let cwd = env::current_dir()?;
+    let path = cwd.join(REPO_CONFIG);
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
-    let config = load_config(path.parent().unwrap_or(Path::new(".")), None)?.config;
+    let legacy = cwd.join(LEGACY_REPO_CONFIG);
+    let config = load_config(&cwd, None)?.config;
     fs::write(
         &path,
         format!("{}\n", serde_json::to_string_pretty(&config)?),
     )
     .with_context(|| format!("cannot write {}", path.display()))?;
+    if legacy.exists() {
+        eprintln!(
+            "note: {} was left untouched; remove it once you switch to {}",
+            legacy.display(),
+            REPO_CONFIG
+        );
+    }
     println!("wrote {}", path.display());
     Ok(0)
 }

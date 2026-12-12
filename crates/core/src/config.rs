@@ -19,7 +19,27 @@ const DEFAULTS: &str = include_str!("../../../config.default.json");
 const LIMIT: &str = "a non-negative integer or null";
 const LIST: &str = "a list of strings";
 const STATUSES: &str = "a non-empty list of new, worsened, unmatched, improved, or unchanged";
-const REPO_CONFIG: &str = ".pickcheck.json";
+pub const REPO_CONFIG: &str = ".talanton.json";
+pub const LEGACY_REPO_CONFIG: &str = ".pickcheck.json";
+
+pub fn is_repo_config_name(name: &std::ffi::OsStr) -> bool {
+    name == REPO_CONFIG || name == LEGACY_REPO_CONFIG
+}
+
+/// Returns the effective repo config file in `dir`, preferring `.talanton.json`
+/// and falling back read-only to `.pickcheck.json`.
+pub fn repo_config_in_dir(dir: &Path) -> Option<PathBuf> {
+    let primary = dir.join(REPO_CONFIG);
+    if primary.is_file() {
+        return Some(primary);
+    }
+    let legacy = dir.join(LEGACY_REPO_CONFIG);
+    legacy.is_file().then_some(legacy)
+}
+
+pub(crate) fn has_both_repo_configs(dir: &Path) -> bool {
+    dir.join(REPO_CONFIG).is_file() && dir.join(LEGACY_REPO_CONFIG).is_file()
+}
 
 /// A `None` limit is `null` in config: the metric is measured but never fails.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -194,23 +214,30 @@ pub fn load_config(start: &Path, explicit: Option<&Path>) -> Result<ConfigResolu
 
 /// The repository configs of one commit (or an in-memory snapshot of the
 /// working tree) that the lookups from a set of starts can reach, together
-/// with snapshots of the inherited user config and any `.pickcheck.json` above
+/// with snapshots of the inherited user config and any repo config above
 /// `repo_root` captured at the same instant.
 pub struct CommitConfigs {
     repo_root: PathBuf,
     commit: Option<String>,
-    /// The config of each directory a lookup reaches, by its path relative
-    /// to the root.
-    entries: BTreeMap<PathBuf, TreeFile>,
+    /// The effective config of each directory a lookup reaches, by its path
+    /// relative to the root, paired with the filename that matched.
+    entries: BTreeMap<PathBuf, (&'static str, TreeFile)>,
     /// The working-tree config bytes read once when `read` ran, so a single
     /// hook event never observes two states of a rewritten config.
-    working: BTreeMap<PathBuf, TreeFile>,
+    working: BTreeMap<PathBuf, (&'static str, TreeFile)>,
+    /// Repo-relative directories where both `.talanton.json` and `.pickcheck.json`
+    /// exist in the active snapshot (`entries`).
+    dual_dirs: BTreeSet<PathBuf>,
+    /// Same dual-config directories captured for `working`.
+    working_dual_dirs: BTreeSet<PathBuf>,
     /// Snapshot of the user config (`config.json`) when `read` ran.
     user_config: Option<(PathBuf, TreeFile)>,
-    /// Snapshot of the nearest `.pickcheck.json` above `repo_root` when `read`
-    /// ran.
+    /// Snapshot of the nearest repo config above `repo_root` when `read` ran.
     parent_config: Option<(PathBuf, TreeFile)>,
+    /// Parent directory above `repo_root` that holds both repo configs, if any.
+    parent_dual_dir: Option<PathBuf>,
     differs: bool,
+    changed_name: &'static str,
 }
 
 fn read_snapshot_file(path: &Path) -> TreeFile {
@@ -222,6 +249,23 @@ fn read_snapshot_file(path: &Path) -> TreeFile {
     } else {
         TreeFile::Missing
     }
+}
+
+fn pick_dir_entry(primary: TreeFile, legacy: TreeFile) -> (&'static str, TreeFile) {
+    if !matches!(primary, TreeFile::Missing) {
+        (REPO_CONFIG, primary)
+    } else if !matches!(legacy, TreeFile::Missing) {
+        (LEGACY_REPO_CONFIG, legacy)
+    } else {
+        (REPO_CONFIG, TreeFile::Missing)
+    }
+}
+
+fn read_working_dir_entry(dir: &Path) -> (&'static str, TreeFile) {
+    pick_dir_entry(
+        read_snapshot_file(&dir.join(REPO_CONFIG)),
+        read_snapshot_file(&dir.join(LEGACY_REPO_CONFIG)),
+    )
 }
 
 fn snapshot_optional(path: Option<PathBuf>) -> Option<(PathBuf, TreeFile)> {
@@ -251,38 +295,69 @@ impl CommitConfigs {
             .collect::<BTreeSet<_>>();
         let paths = directories
             .iter()
-            .map(|directory| directory.join(REPO_CONFIG))
+            .flat_map(|directory| [directory.join(REPO_CONFIG), directory.join(LEGACY_REPO_CONFIG)])
             .collect::<Vec<_>>();
-        let files = files_at(repo_root, commit, &paths)?;
-        let working = directories
-            .iter()
-            .map(|directory| {
-                let path = repo_root.join(directory).join(REPO_CONFIG);
-                (directory.to_path_buf(), read_snapshot_file(&path))
-            })
-            .collect();
-        let user_config = snapshot_optional(user_config_path().filter(|path| path.is_file()));
-        let parent_config = snapshot_optional(repo_root.parent().and_then(nearest_repo_config));
-        let entries = directories
-            .into_iter()
-            .map(Path::to_path_buf)
-            .zip(files)
-            .collect();
+        let mut files = files_at(repo_root, commit, &paths)?.into_iter();
+        let mut entries = BTreeMap::new();
+        let mut working = BTreeMap::new();
+        let mut dual_dirs = BTreeSet::new();
+        let mut working_dual_dirs = BTreeSet::new();
+        for directory in &directories {
+            let primary = files.next().unwrap_or(TreeFile::Missing);
+            let legacy = files.next().unwrap_or(TreeFile::Missing);
+            if !matches!(primary, TreeFile::Missing) && !matches!(legacy, TreeFile::Missing) {
+                dual_dirs.insert(directory.to_path_buf());
+            }
+            entries.insert(directory.to_path_buf(), pick_dir_entry(primary, legacy));
+            let disk_dir = repo_root.join(directory);
+            if has_both_repo_configs(&disk_dir) {
+                working_dual_dirs.insert(directory.to_path_buf());
+            }
+            working.insert(directory.to_path_buf(), read_working_dir_entry(&disk_dir));
+        }
+        let user_config = snapshot_optional(user_config_path());
+        let parent_path = repo_root.parent().and_then(nearest_repo_config);
+        let parent_dual_dir = parent_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|dir| has_both_repo_configs(dir))
+            .map(Path::to_path_buf);
+        let parent_config = snapshot_optional(parent_path);
         let mut configs = Self {
             repo_root: repo_root.to_path_buf(),
             commit: Some(commit.to_owned()),
             entries,
             working,
+            dual_dirs,
+            working_dual_dirs,
             user_config,
             parent_config,
+            parent_dual_dir,
             differs: false,
+            changed_name: REPO_CONFIG,
         };
-        configs.differs = starts.iter().any(|start| configs.lookup_differs(start));
+        if let Some(name) = starts
+            .iter()
+            .find_map(|start| configs.lookup_diff_name(start))
+        {
+            configs.differs = true;
+            configs.changed_name = name;
+        }
         Ok(configs)
     }
 
     pub fn commit(&self) -> &str {
         self.commit.as_deref().unwrap_or("")
+    }
+
+    /// The repo config filename (`.talanton.json` or `.pickcheck.json`) that
+    /// differed when `differs_from_working_tree()` is true.
+    pub fn changed_config_name(&self) -> Option<&'static str> {
+        self.differs.then_some(self.changed_name)
+    }
+
+    pub(crate) fn has_dual_config(&self, relative: &Path) -> bool {
+        self.dual_dirs.contains(relative)
     }
 
     /// Whether this holds an in-memory snapshot of working-tree configs rather
@@ -300,9 +375,13 @@ impl CommitConfigs {
             commit: None,
             entries: self.working.clone(),
             working: BTreeMap::new(),
+            dual_dirs: self.working_dual_dirs.clone(),
+            working_dual_dirs: BTreeSet::new(),
             user_config: self.user_config.clone(),
             parent_config: self.parent_config.clone(),
+            parent_dual_dir: self.parent_dual_dir.clone(),
             differs: false,
+            changed_name: self.changed_name,
         }
     }
 
@@ -333,32 +412,43 @@ impl CommitConfigs {
         self.differs
     }
 
-    fn lookup_differs(&self, start: &Path) -> bool {
+    fn lookup_diff_name(&self, start: &Path) -> Option<&'static str> {
         for directory in lookup_directory(start).ancestors() {
             let Ok(relative) = directory.strip_prefix(&self.repo_root) else {
                 break;
             };
+            let base = self.entries.get(relative);
             let working = self.working.get(relative);
-            let same = match (self.entries.get(relative), working) {
-                (Some(TreeFile::Missing), Some(TreeFile::Missing)) => true,
-                (Some(TreeFile::Content(base)), Some(TreeFile::Content(content))) => {
-                    same_config(base, content)
+            let same = match (base, working) {
+                (Some((_, TreeFile::Missing)), Some((_, TreeFile::Missing))) => true,
+                (Some((_, TreeFile::Content(b))), Some((_, TreeFile::Content(w)))) => {
+                    same_config(b, w)
                 }
                 _ => false,
             };
-            if !same || !matches!(working, Some(TreeFile::Missing) | None) {
-                return !same;
+            if !same {
+                let name = match (base, working) {
+                    (Some((LEGACY_REPO_CONFIG, TreeFile::Content(_))), Some((_, TreeFile::Missing)))
+                    | (Some((_, TreeFile::Missing)), Some((LEGACY_REPO_CONFIG, _)))
+                    | (
+                        Some((LEGACY_REPO_CONFIG, _)),
+                        Some((LEGACY_REPO_CONFIG, _)),
+                    ) => LEGACY_REPO_CONFIG,
+                    _ => REPO_CONFIG,
+                };
+                return Some(name);
+            }
+            if !matches!(working, Some((_, TreeFile::Missing)) | None) {
+                return None;
             }
         }
-        false
+        None
     }
 
-    fn label(&self, relative: &Path) -> PathBuf {
+    fn label(&self, relative: &Path, filename: &str) -> PathBuf {
         match &self.commit {
-            Some(commit) => {
-                PathBuf::from(format!("{commit}:{}", relative.join(REPO_CONFIG).display()))
-            }
-            None => self.repo_root.join(relative).join(REPO_CONFIG),
+            Some(commit) => PathBuf::from(format!("{commit}:{}", relative.join(filename).display())),
+            None => self.repo_root.join(relative).join(filename),
         }
     }
 
@@ -369,13 +459,16 @@ impl CommitConfigs {
             let Ok(relative) = directory.strip_prefix(&self.repo_root) else {
                 break;
             };
-            let label = self.label(relative);
             match self.entries.get(relative) {
-                Some(TreeFile::Missing) => continue,
-                Some(TreeFile::Content(_)) => return Ok(Some(relative.to_path_buf())),
-                Some(TreeFile::Unresolved) | None => {
-                    bail!("cannot read config {}", label.display())
+                Some((_, TreeFile::Missing)) => continue,
+                Some((_, TreeFile::Content(_))) => return Ok(Some(relative.to_path_buf())),
+                Some((name, TreeFile::Unresolved)) => {
+                    bail!("cannot read config {}", self.label(relative, name).display())
                 }
+                None => bail!(
+                    "cannot read config {}",
+                    self.label(relative, REPO_CONFIG).display()
+                ),
             }
         }
         Ok(None)
@@ -384,10 +477,14 @@ impl CommitConfigs {
     /// Reads a config entry returned by `nearest_dir`, labelled
     /// `<commit>:<path>` (or the working-tree path for a working snapshot).
     fn read_entry(&self, relative: &Path) -> Result<(PathBuf, String)> {
-        let label = self.label(relative);
-        let Some(TreeFile::Content(bytes)) = self.entries.get(relative) else {
-            bail!("cannot read config {}", label.display());
+        let Some((name, TreeFile::Content(bytes))) = self.entries.get(relative) else {
+            let name = self
+                .entries
+                .get(relative)
+                .map_or(REPO_CONFIG, |(name, _)| *name);
+            bail!("cannot read config {}", self.label(relative, name).display());
         };
+        let label = self.label(relative, name);
         let text = String::from_utf8(bytes.clone())
             .with_context(|| format!("invalid JSON in {}", label.display()))?;
         Ok((label, text))
@@ -438,6 +535,7 @@ pub(crate) struct ConfigCache<'a> {
     commit_configs: Option<&'a CommitConfigs>,
     by_source: HashMap<ConfigSource, Arc<ResolvedConfig>>,
     by_dir: HashMap<PathBuf, Arc<ResolvedConfig>>,
+    dual_config_dirs: BTreeSet<PathBuf>,
 }
 
 impl<'a> ConfigCache<'a> {
@@ -464,7 +562,20 @@ impl<'a> ConfigCache<'a> {
             commit_configs,
             by_source: HashMap::new(),
             by_dir: HashMap::new(),
+            dual_config_dirs: BTreeSet::new(),
         })
+    }
+
+    pub(crate) fn dual_config_notes(&self) -> Vec<String> {
+        self.dual_config_dirs
+            .iter()
+            .map(|dir| {
+                format!(
+                    "both {REPO_CONFIG} and {LEGACY_REPO_CONFIG} exist in {}; using {REPO_CONFIG}",
+                    dir.display()
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn for_path(
@@ -494,8 +605,18 @@ impl<'a> ConfigCache<'a> {
             && dir.starts_with(&configs.repo_root)
         {
             let source = match configs.nearest_dir(dir)? {
-                Some(relative) => ConfigSource::Commit(relative),
-                None if configs.parent_config.is_some() => ConfigSource::ParentSnapshot,
+                Some(relative) => {
+                    if configs.has_dual_config(&relative) {
+                        self.dual_config_dirs.insert(configs.repo_root.join(&relative));
+                    }
+                    ConfigSource::Commit(relative)
+                }
+                None if configs.parent_config.is_some() => {
+                    if let Some(parent_dir) = &configs.parent_dual_dir {
+                        self.dual_config_dirs.insert(parent_dir.clone());
+                    }
+                    ConfigSource::ParentSnapshot
+                }
                 None => ConfigSource::None,
             };
             let resolved = self.resolve_source(&source)?;
@@ -515,8 +636,10 @@ impl<'a> ConfigCache<'a> {
                 break;
             }
             visited.push(ancestor.to_path_buf());
-            let candidate = ancestor.join(REPO_CONFIG);
-            if candidate.is_file() {
+            if let Some(candidate) = repo_config_in_dir(ancestor) {
+                if has_both_repo_configs(ancestor) {
+                    self.dual_config_dirs.insert(ancestor.to_path_buf());
+                }
                 source = ConfigSource::File(candidate);
                 break;
             }
@@ -606,7 +729,7 @@ pub fn load_config_at(start: &Path, configs: &CommitConfigs) -> Result<ConfigRes
 fn user_layers() -> Result<(Value, Vec<PathBuf>)> {
     let mut value: Value = serde_json::from_str(DEFAULTS).context("invalid embedded defaults")?;
     let mut chain = vec![PathBuf::from("<built-in>")];
-    if let Some(user) = user_config_path().filter(|path| path.is_file()) {
+    if let Some(user) = user_config_path() {
         merge_file(&mut value, &user)?;
         chain.push(user);
     }
@@ -620,10 +743,19 @@ fn resolve(value: Value, chain: Vec<PathBuf>) -> Result<ConfigResolution> {
 }
 
 fn user_config_path() -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(root).join("pickcheck/config.json"));
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir)?;
+    user_config_in(&root)
+}
+
+fn user_config_in(root: &Path) -> Option<PathBuf> {
+    let primary = root.join("talanton/config.json");
+    if primary.is_file() {
+        return Some(primary);
     }
-    dirs::config_dir().map(|root| root.join("pickcheck/config.json"))
+    let legacy = root.join("pickcheck/config.json");
+    legacy.is_file().then_some(legacy)
 }
 
 fn nearest_repo_config(start: &Path) -> Option<PathBuf> {
@@ -632,10 +764,7 @@ fn nearest_repo_config(start: &Path) -> Option<PathBuf> {
     } else {
         start
     };
-    start
-        .ancestors()
-        .map(|dir| dir.join(REPO_CONFIG))
-        .find(|path| path.is_file())
+    start.ancestors().find_map(repo_config_in_dir)
 }
 
 fn merge_file(base: &mut Value, path: &Path) -> Result<()> {
@@ -1395,5 +1524,63 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("key `limits.widgetdepth`"));
+    }
+
+    #[test]
+    fn repo_and_user_configs_prefer_talanton_with_legacy_pickcheck_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(is_repo_config_name(std::ffi::OsStr::new(".talanton.json")));
+        assert!(is_repo_config_name(std::ffi::OsStr::new(".pickcheck.json")));
+        assert!(!is_repo_config_name(std::ffi::OsStr::new("other.json")));
+
+        // User config: fallback to pickcheck/config.json, then talanton/config.json wins.
+        assert!(user_config_in(root).is_none());
+        let legacy_user = root.join("pickcheck/config.json");
+        fs::create_dir_all(legacy_user.parent().unwrap()).unwrap();
+        fs::write(&legacy_user, "{}").unwrap();
+        assert_eq!(user_config_in(root), Some(legacy_user));
+        let talanton_user = root.join("talanton/config.json");
+        fs::create_dir_all(talanton_user.parent().unwrap()).unwrap();
+        fs::write(&talanton_user, "{}").unwrap();
+        assert_eq!(user_config_in(root), Some(talanton_user));
+
+        // Repo config: fallback to .pickcheck.json, then .talanton.json wins with dual note.
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(LEGACY_REPO_CONFIG), r#"{"limits":{"depth":2}}"#).unwrap();
+        assert_eq!(load_config(&repo, None).unwrap().config.limits.depth, Some(2));
+        fs::write(repo.join(REPO_CONFIG), r#"{"limits":{"depth":5}}"#).unwrap();
+        assert_eq!(load_config(&repo, None).unwrap().config.limits.depth, Some(5));
+        let mut cache = ConfigCache::new(None, None).unwrap();
+        assert_eq!(cache.for_dir(&repo).unwrap().config.limits.depth, Some(5));
+        assert_eq!(cache.dual_config_notes().len(), 1);
+    }
+
+    #[test]
+    fn commit_configs_detect_switching_from_legacy_pickcheck_to_talanton() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::physical(dir.path());
+        fs::write(root.join(LEGACY_REPO_CONFIG), r#"{"limits":{"depth":1}}"#).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "initial"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+
+        fs::write(root.join(REPO_CONFIG), r#"{"limits":{"depth":9}}"#).unwrap();
+        let configs = CommitConfigs::read(&root, &base, std::slice::from_ref(&root)).unwrap();
+        assert!(configs.differs_from_working_tree());
+        assert_eq!(configs.changed_config_name(), Some(REPO_CONFIG));
+        assert_eq!(load_config_at(&root, &configs).unwrap().config.limits.depth, Some(1));
+        assert_eq!(
+            load_config_at(&root, &configs.working_snapshot())
+                .unwrap()
+                .config
+                .limits
+                .depth,
+            Some(9)
+        );
     }
 }

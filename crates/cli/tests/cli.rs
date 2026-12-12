@@ -6,7 +6,11 @@ use std::{
 };
 
 fn binary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_pickcheck"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pickcheck"));
+    command
+        .env_remove("TALANTON_HOME")
+        .env_remove("PICKCHECK_HOME");
+    command
 }
 
 #[test]
@@ -891,6 +895,7 @@ fn hook_notes_ignore_an_unwritable_stderr() {
         command
     };
     let mut child = command
+        .env("TALANTON_HOME", state.path())
         .env("PICKCHECK_HOME", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1775,8 +1780,10 @@ fn source_build_makes_no_update_check_and_refuses_to_update() {
     let run = |args: &[&str]| {
         binary()
             .current_dir(dir.path())
+            .env("TALANTON_HOME", home.path())
             .env("PICKCHECK_HOME", home.path())
             .env_remove("CI")
+            .env_remove("TALANTON_NO_UPDATE_CHECK")
             .env_remove("PICKCHECK_NO_UPDATE_CHECK")
             .args(args)
             .output()
@@ -2494,4 +2501,53 @@ fn color_never_hooks_json_and_sarif_emit_zero_ansi_escapes() {
     assert!(stdout.contains("\"decision\":\"block\""));
     assert!(!stdout.contains('\x1b'));
     assert!(!String::from_utf8_lossy(&hook.stderr).contains('\x1b'));
+}
+
+#[test]
+fn init_writes_talanton_config_and_warns_when_legacy_pickcheck_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".pickcheck.json"), r#"{"limits":{"depth":2}}"#).unwrap();
+    let first = command_output(root, &["init"]);
+    assert_eq!(first.status.code(), Some(0));
+    assert!(root.join(".talanton.json").is_file());
+    assert!(root.join(".pickcheck.json").is_file());
+    assert!(
+        String::from_utf8_lossy(&first.stderr).contains("was left untouched"),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".talanton.json")).unwrap()).unwrap();
+    assert_eq!(written["limits"]["depth"], 2);
+
+    let second = command_output(root, &["init"]);
+    assert_eq!(second.status.code(), Some(2));
+}
+
+#[test]
+fn scan_emits_dual_config_note_and_tracks_talanton_config_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.js"), "function a() { return 1; }\n").unwrap();
+    fs::write(root.join(".pickcheck.json"), r#"{"limits":{"depth":1}}"#).unwrap();
+    commit_all(root, "initial");
+
+    fs::write(root.join(".talanton.json"), r#"{"limits":{"depth":3}}"#).unwrap();
+    let out = command_output(root, &["check", "--changed"]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("note: .talanton.json changed in this diff"),
+        "stderr: {stderr}"
+    );
+
+    let explicit = command_output(root, &["check", "a.js"]);
+    assert_eq!(explicit.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&explicit.stderr);
+    assert!(
+        stderr.contains("both .talanton.json and .pickcheck.json exist"),
+        "stderr: {stderr}"
+    );
 }

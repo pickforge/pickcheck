@@ -36,8 +36,9 @@ unverified files, such as a changed file too deep to measure, it writes one
 both the edit and the completion event.
 
 The stop loop guard is shared across harnesses. Counters are keyed by the
-sanitized, length-capped session or conversation ID under `~/.pickforge/pickcheck/`, or
-`PICKCHECK_HOME` when set. The hook blocks the first `hook.max_blocks`
+sanitized, length-capped session or conversation ID under `~/.pickforge/talanton/`
+(or existing `~/.pickforge/pickcheck/` when no `talanton` directory exists yet —
+never migrated silently), overridden by `TALANTON_HOME` or `PICKCHECK_HOME`. The hook blocks the first `hook.max_blocks`
 consecutive failing Stop events. Later failing Stop events report `UNRESOLVED`
 on stderr and do not reset the counter; only a clean Stop resets it. A missing
 ID uses the `unkeyed` counter. Working-directory fallbacks use each harness's
@@ -84,8 +85,8 @@ violation in scope, set:
 {"hook": {"fail_on": ["new", "worsened", "unmatched", "improved", "unchanged"]}}
 ```
 
-When a `.pickcheck.json` that a hook would read differs from the base, or the
-diff changes any `.pickcheck.json`, hooks scan twice: once with the configs of
+When a `.talanton.json` or `.pickcheck.json` that a hook would read differs from the base, or the
+diff changes any `.talanton.json` or `.pickcheck.json`, hooks scan twice: once with the configs of
 the base commit and once with the working-tree configs. The hook blocks when
 either scan blocks, and the block reason starts with a note that names the
 config side. Loosening a config therefore never empties the gate, and a
