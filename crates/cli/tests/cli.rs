@@ -2011,3 +2011,373 @@ fn json_reports_use_forward_slashes_for_check_changed_and_base() {
     let tests_json: serde_json::Value = serde_json::from_slice(&tests.stdout).unwrap();
     assert_eq!(tests_json["scope"], "sub/nested");
 }
+
+#[test]
+fn check_format_sarif_reports_rules_levels_baseline_and_slash_uris() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join(".pickcheck.json"), r#"{"limits":{"params":1}}"#).unwrap();
+    fs::write(
+        root.join("sub/legacy.js"),
+        "function legacy(a, b) {\n  return a + b;\n}\n",
+    )
+    .unwrap();
+    init_repo(root);
+    commit_all(root, "initial");
+    git(root, &["checkout", "-qb", "feature"]);
+
+    // Clean run emits valid SARIF 2.1.0 with empty results and exit 0.
+    let clean = command_output(
+        root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--fail-on",
+            "new,worsened,unmatched",
+            "--format",
+            "sarif",
+        ],
+    );
+    assert_eq!(clean.status.code(), Some(0));
+    let clean_json: serde_json::Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(
+        clean_json["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    assert_eq!(clean_json["version"], "2.1.0");
+    assert_eq!(clean_json["runs"][0]["tool"]["driver"]["name"], "PickCheck");
+    assert_eq!(
+        clean_json["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(
+        clean_json["runs"][0]["results"].as_array().unwrap().len(),
+        0
+    );
+
+    // Touch legacy (unchanged params 2 > 1) and add a new violation in a path with spaces.
+    fs::write(
+        root.join("sub/legacy.js"),
+        "function legacy(a, b) {\n  return a + b + 1;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("sub/my file.js"),
+        "function added(a, b) { return a; }\n",
+    )
+    .unwrap();
+
+    let mixed = command_output(
+        root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--fail-on",
+            "new,worsened,unmatched",
+            "--format",
+            "sarif",
+        ],
+    );
+    assert_eq!(mixed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    let run = &report["runs"][0];
+    assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+    assert_eq!(run["properties"]["base"]["ref"], "main");
+    assert_eq!(
+        run["properties"]["fail_on"],
+        serde_json::json!(["new", "worsened", "unmatched"])
+    );
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+
+    let legacy = results
+        .iter()
+        .find(|item| item["properties"]["function"] == "legacy")
+        .unwrap();
+    assert_eq!(legacy["ruleId"], "pickcheck/params");
+    assert_eq!(legacy["level"], "warning");
+    assert_eq!(legacy["properties"]["status"], "unchanged");
+    assert_eq!(legacy["properties"]["base_metrics"]["params"], 2);
+    assert_eq!(
+        legacy["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "sub/legacy.js"
+    );
+    assert_eq!(
+        legacy["locations"][0]["physicalLocation"]["region"]["startLine"],
+        1
+    );
+
+    let added = results
+        .iter()
+        .find(|item| item["properties"]["function"] == "added")
+        .unwrap();
+    assert_eq!(added["ruleId"], "pickcheck/params");
+    assert_eq!(added["level"], "error");
+    assert_eq!(added["properties"]["status"], "new");
+    assert!(added["properties"]["base_metrics"].is_null());
+    assert_eq!(
+        added["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "sub/my%20file.js"
+    );
+
+    // Warning-only run exits 0 and still reports warning results in SARIF.
+    fs::remove_file(root.join("sub/my file.js")).unwrap();
+    let warn_only = command_output(
+        root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--fail-on",
+            "new,worsened,unmatched",
+            "--format",
+            "sarif",
+        ],
+    );
+    assert_eq!(warn_only.status.code(), Some(0));
+    let warn_json: serde_json::Value = serde_json::from_slice(&warn_only.stdout).unwrap();
+    assert_eq!(warn_json["runs"][0]["results"][0]["level"], "warning");
+
+    // --verbose and --summary conflict with --format sarif; explain/tests reject sarif.
+    for args in [
+        vec!["check", "--format", "sarif", "--verbose", "."],
+        vec!["check", "--format", "sarif", "--summary", "."],
+        vec!["explain", "--format", "sarif", "sub/legacy.js"],
+        vec!["tests", "--format", "sarif", "."],
+    ] {
+        let bad = command_output(root, &args);
+        assert_eq!(bad.status.code(), Some(2), "args={args:?}");
+    }
+}
+
+#[test]
+fn check_format_sarif_from_subdirectory_emits_repo_root_relative_uris() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sub = root.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(root.join(".pickcheck.json"), r#"{"limits":{"params":1}}"#).unwrap();
+    fs::write(sub.join("a.js"), "function ok(a) { return a; }\n").unwrap();
+    init_repo(root);
+    commit_all(root, "initial");
+
+    fs::write(sub.join("a.js"), "function bad(a, b) { return a; }\n").unwrap();
+
+    for args in [
+        vec!["check", "--format", "sarif", "."],
+        vec!["check", "--base", "HEAD", "--format", "sarif"],
+    ] {
+        let output = command_output(&sub, &args);
+        assert_eq!(output.status.code(), Some(1), "args={args:?}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            json["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+                ["uri"],
+            "sub/a.js",
+            "args={args:?}"
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let colon_dir = root.join("C:");
+        fs::create_dir_all(&colon_dir).unwrap();
+        fs::write(colon_dir.join("a.js"), "function bad(a, b) { return a; }\n").unwrap();
+        let output = command_output(root, &["check", "--format", "sarif", "C:/a.js"]);
+        assert_eq!(output.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            json["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+                ["uri"],
+            "C%3A/a.js"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
+    use sha2::{Digest, Sha256};
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let install_script = repo_root.join("scripts/action-install.sh");
+    let check_script = repo_root.join("scripts/action-check.sh");
+    let bin_path = Path::new(env!("CARGO_BIN_EXE_pickcheck"));
+    let version = env!("CARGO_PKG_VERSION");
+
+    let (os_name, arch_name, target) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("Linux", "X64", "x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => ("Linux", "ARM64", "aarch64-unknown-linux-gnu"),
+        ("macos", "x86_64") => ("macOS", "X64", "x86_64-apple-darwin"),
+        ("macos", "aarch64") => ("macOS", "ARM64", "aarch64-apple-darwin"),
+        other => panic!("unexpected unix target: {other:?}"),
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let release_dir = tmp.path().join("releases").join(format!("v{version}"));
+    let pack_root = tmp.path().join("pack");
+    let folder = pack_root.join(format!("pickcheck-{target}"));
+    fs::create_dir_all(&release_dir).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::copy(bin_path, folder.join("pickcheck")).unwrap();
+
+    let archive_name = format!("pickcheck-{target}.tar.xz");
+    let archive_path = release_dir.join(&archive_name);
+    let tar_status = Command::new("tar")
+        .args(["-cJf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&pack_root)
+        .arg(format!("pickcheck-{target}"))
+        .status()
+        .unwrap();
+    assert!(tar_status.success());
+
+    let archive_bytes = fs::read(&archive_path).unwrap();
+    let digest: String = Sha256::digest(&archive_bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    fs::write(
+        release_dir.join(format!("{archive_name}.sha256")),
+        format!("{digest} *{archive_name}\n"),
+    )
+    .unwrap();
+
+    let base_url = format!("file://{}", tmp.path().join("releases").display());
+    let gh_output = tmp.path().join("github_output");
+    fs::write(&gh_output, "").unwrap();
+    let dest_dir = tmp.path().join("installed");
+
+    // 1. Valid install via release .sha256 file.
+    let ok = Command::new("bash")
+        .arg(&install_script)
+        .args([
+            "--release-base-url",
+            &base_url,
+            "--os",
+            os_name,
+            "--arch",
+            arch_name,
+            "--dest",
+        ])
+        .arg(&dest_dir)
+        .env("PICKCHECK_VERSION", version)
+        .env("GITHUB_OUTPUT", &gh_output)
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let outputs = fs::read_to_string(&gh_output).unwrap();
+    let installed_bin = outputs
+        .lines()
+        .find_map(|line| line.strip_prefix("binary="))
+        .expect("missing binary output");
+    assert!(Path::new(installed_bin).is_file());
+
+    // 2. Tampered checksum fails before unpacking.
+    let bad_sha = Command::new("bash")
+        .arg(&install_script)
+        .args([
+            "--release-base-url",
+            &base_url,
+            "--os",
+            os_name,
+            "--arch",
+            arch_name,
+        ])
+        .env("PICKCHECK_VERSION", version)
+        .env("PICKCHECK_SHA256", "0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!bad_sha.status.success());
+    assert!(String::from_utf8_lossy(&bad_sha.stderr).contains("SHA-256 mismatch"));
+
+    // 3. Unpinned / non-semver version is rejected.
+    let bad_ver = Command::new("bash")
+        .arg(&install_script)
+        .env("PICKCHECK_VERSION", "latest")
+        .output()
+        .unwrap();
+    assert!(!bad_ver.status.success());
+
+    // 4. action-check.sh on clean, failing (exit 1), and runtime error (exit 2) repos.
+    let git_dir = tmp.path().join("repo");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(git_dir.join(".pickcheck.json"), r#"{"limits":{"params":1}}"#).unwrap();
+    fs::write(git_dir.join("a.js"), "function ok(a) { return a; }\n").unwrap();
+    init_repo(&git_dir);
+    commit_all(&git_dir, "initial");
+    git(&git_dir, &["checkout", "-qb", "pr"]);
+
+    let sarif_path = git_dir.join("reports/pickcheck.sarif");
+    let check_out = tmp.path().join("check_output");
+    fs::write(&check_out, "").unwrap();
+    let clean = Command::new("bash")
+        .arg(&check_script)
+        .current_dir(&git_dir)
+        .env("PICKCHECK_BIN", installed_bin)
+        .env("INPUT_BASE", "main")
+        .env("INPUT_FAIL_ON", "new,worsened,unmatched")
+        .env("INPUT_SARIF_FILE", &sarif_path)
+        .env("GITHUB_OUTPUT", &check_out)
+        .output()
+        .unwrap();
+    assert!(clean.status.success());
+    let clean_outputs = fs::read_to_string(&check_out).unwrap();
+    assert!(clean_outputs.contains("exit-code=0\n"));
+    assert!(clean_outputs.contains("has-sarif=true\n"));
+    assert!(sarif_path.is_file());
+
+    // Introduce a violation: action-check exits 0 (so upload runs) with exit-code=1.
+    fs::write(git_dir.join("a.js"), "function bad(a, b) { return a; }\n").unwrap();
+    fs::write(&check_out, "").unwrap();
+    let failing = Command::new("bash")
+        .arg(&check_script)
+        .current_dir(&git_dir)
+        .env("PICKCHECK_BIN", installed_bin)
+        .env("INPUT_BASE", "main")
+        .env("INPUT_FAIL_ON", "new,worsened,unmatched")
+        .env("INPUT_SARIF_FILE", &sarif_path)
+        .env("GITHUB_OUTPUT", &check_out)
+        .output()
+        .unwrap();
+    assert!(failing.status.success());
+    let fail_outputs = fs::read_to_string(&check_out).unwrap();
+    assert!(fail_outputs.contains("exit-code=1\n"));
+    assert!(fail_outputs.contains("has-sarif=true\n"));
+    let sarif_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&sarif_path).unwrap()).unwrap();
+    assert_eq!(sarif_json["runs"][0]["results"][0]["level"], "error");
+
+    // Runtime error (unknown base ref) exits 2 immediately without writing SARIF.
+    let err_sarif = git_dir.join("reports/err.sarif");
+    fs::write(&check_out, "").unwrap();
+    let errored = Command::new("bash")
+        .arg(&check_script)
+        .current_dir(&git_dir)
+        .env("PICKCHECK_BIN", installed_bin)
+        .env("INPUT_BASE", "nonexistent-ref")
+        .env("INPUT_SARIF_FILE", &err_sarif)
+        .env("GITHUB_OUTPUT", &check_out)
+        .output()
+        .unwrap();
+    assert_eq!(errored.status.code(), Some(2));
+    assert!(!err_sarif.exists());
+    let err_outputs = fs::read_to_string(&check_out).unwrap();
+    assert!(err_outputs.contains("exit-code=2\n"));
+    assert!(err_outputs.contains("has-sarif=false\n"));
+}

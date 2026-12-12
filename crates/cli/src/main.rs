@@ -4,6 +4,7 @@ mod budget;
 mod explain;
 mod hooks;
 mod report;
+mod sarif;
 mod session;
 mod update;
 
@@ -17,7 +18,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use pickcheck_core::{
     ScanOptions, Status, Violation, changed_files, changed_files_since, coverage_unknowns,
-    grammar_inventory, load_config, on_measurement_stack, scan,
+    grammar_inventory, load_config, on_measurement_stack, physical, repository_root, scan,
 };
 use serde::Serialize;
 
@@ -42,7 +43,7 @@ enum Command {
         #[arg(long, conflicts_with = "verbose")]
         summary: bool,
         #[arg(long, value_enum, default_value = "text")]
-        format: Format,
+        format: CheckFormat,
         #[arg(long)]
         config: Option<PathBuf>,
         paths: Vec<PathBuf>,
@@ -94,9 +95,10 @@ impl Command {
     /// output gets no extra line, and `doctor` only reports the saved state.
     fn update_notice(&self) -> Option<bool> {
         match self {
-            Command::Check { format, .. }
-            | Command::Explain { format, .. }
-            | Command::Tests { format, .. } => Some(*format == Format::Text),
+            Command::Check { format, .. } => Some(*format == CheckFormat::Text),
+            Command::Explain { format, .. } | Command::Tests { format, .. } => {
+                Some(*format == Format::Text)
+            }
             Command::Init => Some(true),
             Command::Hook { .. } | Command::Doctor { .. } | Command::Update { .. } => None,
         }
@@ -150,6 +152,23 @@ impl Scope<'_> {
 pub(crate) enum Format {
     Text,
     Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum CheckFormat {
+    Text,
+    Json,
+    Sarif,
+}
+
+impl CheckFormat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+            Self::Sarif => "sarif",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -238,7 +257,7 @@ fn run_check(
     scope: Scope<'_>,
     verbose: bool,
     summary: bool,
-    format: Format,
+    format: CheckFormat,
     config: Option<&Path>,
     paths: &[PathBuf],
 ) -> Result<u8> {
@@ -263,8 +282,9 @@ fn run_check(
         changed: changes.as_ref(),
         commit_configs: None,
     })?;
+    let commit = changes.as_ref().and_then(|item| item.base.as_deref());
     match format {
-        Format::Text => {
+        CheckFormat::Text => {
             for note in &result.notes {
                 eprintln!("note: {note}");
             }
@@ -275,11 +295,18 @@ fn run_check(
             };
             print!("{output}");
         }
-        Format::Json => print_json(
-            &result,
-            scope,
-            changes.as_ref().and_then(|item| item.base.as_deref()),
-        )?,
+        CheckFormat::Json => print_json(&result, scope, commit)?,
+        CheckFormat::Sarif => {
+            let physical_cwd = physical(&cwd);
+            let repo_root = match &changes {
+                Some(changed) if !changed.fallback => Some(changed.repo_root.clone()),
+                _ => repository_root(&physical_cwd)?,
+            };
+            println!(
+                "{}",
+                sarif::render(&result, scope, commit, &physical_cwd, repo_root.as_deref())?
+            );
+        }
     }
     Ok(u8::from(
         result.violations.iter().any(|item| scope.fails(item)),
@@ -305,12 +332,15 @@ fn validate_output_options(
     diff_flag: Option<&str>,
     verbose: bool,
     summary: bool,
-    format: Format,
+    format: CheckFormat,
     paths: &[PathBuf],
     cwd: &Path,
 ) -> Result<()> {
-    if format == Format::Json && (verbose || summary) {
-        anyhow::bail!("--verbose and --summary cannot be used with --format json");
+    if format != CheckFormat::Text && (verbose || summary) {
+        anyhow::bail!(
+            "--verbose and --summary cannot be used with --format {}",
+            format.name()
+        );
     }
     let Some(flag) = diff_flag.filter(|_| verbose) else {
         return Ok(());
