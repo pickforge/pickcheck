@@ -23,7 +23,7 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 minisign-verify.workspace = true
-pickforge-talanton-core = { path = "../core", version = "=0.6.0" }
+pickforge-talanton-core = { path = "../core", version = "=0.7.0" }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

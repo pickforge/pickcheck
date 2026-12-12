@@ -1,4 +1,4 @@
-# Pickforge Talanton <version>
+# Pickforge Talanton 0.7.0
 
 PickCheck adopts Pickforge Studio Brand v3 ("Marble and Ember") and becomes
 **Pickforge Talanton** (`talanton`), shipping standalone native installers
