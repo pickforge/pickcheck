@@ -1,9 +1,33 @@
-# PickCheck <version>
+# Pickforge Talanton <version>
 
-<One paragraph on what this release is for.>
+PickCheck adopts Pickforge Studio Brand v3 ("Marble and Ember") and becomes
+**Pickforge Talanton** (`talanton`), shipping standalone native installers
+alongside signed self-update hardening and compatibility aliases for existing
+`pickcheck` installs.
 
 ## Changes
 
+- Adopted Pickforge Studio Brand v3 (frameless `#0A0A0B` monograph plates with
+  outlined typography, 1-bit Bayer 4×4 Athena bust and scales marks, and
+  canonical studio colophon footer) and renamed the product to **Pickforge
+  Talanton** (`pickforge-talanton` / `pickforge-talanton-core`, primary binary
+  `talanton`, SARIF rule IDs `talanton/<metric>`).
+- Preserved backward compatibility across the rename without silent data
+  migration: `pickcheck` compatibility alias (kept at least 6 months and
+  through `0.x` until `v1.0.0`; silent on `hook`, JSON, SARIF, and non-TTY),
+  `.talanton.json` with read-only `.pickcheck.json` fallback, `~/.pickforge/talanton/`
+  with untouched `~/.pickforge/pickcheck/` fallback, `TALANTON_*` / `PICKCHECK_*`
+  environment variables, and dual-feed release archives so existing `pickcheck update`
+  installs upgrade seamlessly.
+- Added standalone native installers (`scripts/install.sh` in POSIX `sh` for
+  Linux/macOS and `scripts/install.ps1` in PowerShell for Windows) requiring no
+  Node.js and no `sudo`, with manifest expiry, SHA-256, and `minisign`
+  verification, plus `rust-linux-arm64` CI coverage (#109).
+- Hardened `talanton update` (#86): added signed `expires` timestamp on
+  `update.json` (90-day window + monthly `.github/workflows/refresh-update-manifest.yml`),
+  5-second timeout on `--version` probe, Windows `.prev` preservation on
+  rollback, Unix `.prev` copy-fallback setuid/setgid stripping, and bounded
+  lock wait on concurrent update notices.
 - Added Shell (`.sh`, `.bash`) language support using `tree-sitter-bash` 0.25.1,
   covering function definitions (including attached redirects and heredocs),
   `if`/`elif`/`else`, loops (`for`, `select`, C-style `for`, `while`, `until`),
@@ -49,6 +73,9 @@
 
 ## Known limits
 
+- On Unix, POSIX extended ACLs on the old binary are not preserved across
+  `talanton update` atomic replacement (owner, group, and permission bits are
+  preserved without setuid/setgid).
 - In `tree-sitter-bash` 0.25.1, bare `for`, `while`, `until`, and `case`
   function bodies without enclosing `{ ... }` or `( ... )` do not produce a
   `function_definition` node and are not measured, and single `=` inside test

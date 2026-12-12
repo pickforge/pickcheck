@@ -1,10 +1,10 @@
-name: PickCheck
-description: Gate pull requests on function complexity with PickCheck and SARIF 2.1.0 annotations
+name: Pickforge Talanton
+description: Gate pull requests on function complexity with Pickforge Talanton and SARIF 2.1.0 annotations
 author: Pickforge
 
 inputs:
   version:
-    description: Pinned PickCheck release version to install (without leading 'v').
+    description: Pinned Pickforge Talanton release version to install (without leading 'v').
     required: false
     default: '0.6.0'
   sha256:
@@ -24,13 +24,13 @@ inputs:
     required: false
     default: ''
   config:
-    description: Optional path to a .pickcheck.json config file (passed to --config).
+    description: Optional path to a .talanton.json (or legacy .pickcheck.json) config file (passed to --config).
     required: false
     default: ''
   sarif-file:
     description: Path where the SARIF 2.1.0 report is written.
     required: false
-    default: 'pickcheck.sarif'
+    default: 'talanton.sarif'
   upload-sarif:
     description: Whether to upload the SARIF file to GitHub Code Scanning ('true' or 'false').
     required: false
@@ -38,34 +38,34 @@ inputs:
   category:
     description: Code Scanning category for the uploaded SARIF report.
     required: false
-    default: 'pickcheck'
+    default: 'talanton'
 
 outputs:
   sarif-file:
     description: Path to the generated SARIF 2.1.0 report.
     value: ${{ inputs.sarif-file }}
   exit-code:
-    description: Exit code returned by pickcheck check (0 when passing, 1 on failing violations).
+    description: Exit code returned by talanton check (0 when passing, 1 on failing violations).
     value: ${{ steps.check.outputs.exit-code }}
 
 runs:
   using: composite
   steps:
-    - name: Install PickCheck
+    - name: Install Pickforge Talanton
       id: install
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        PICKCHECK_VERSION: ${{ inputs.version }}
-        PICKCHECK_SHA256: ${{ inputs.sha256 }}
+        TALANTON_VERSION: ${{ inputs.version }}
+        TALANTON_SHA256: ${{ inputs.sha256 }}
       run: bash "$ACTION_PATH/scripts/action-install.sh"
 
-    - name: Run PickCheck
+    - name: Run Pickforge Talanton
       id: check
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        PICKCHECK_BIN: ${{ steps.install.outputs.binary }}
+        TALANTON_BIN: ${{ steps.install.outputs.binary }}
         INPUT_BASE: ${{ inputs.base || github.event.pull_request.base.sha || format('origin/{0}', github.event.repository.default_branch || 'main') }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_PATHS: ${{ inputs.paths }}
@@ -81,7 +81,7 @@ runs:
         sarif_file: ${{ inputs.sarif-file }}
         category: ${{ inputs.category }}
 
-    - name: Enforce PickCheck gate
+    - name: Enforce Pickforge Talanton gate
       if: steps.check.outputs.exit-code != '0'
       shell: bash
       env:

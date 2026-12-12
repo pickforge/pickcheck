@@ -1,7 +1,10 @@
-# PickCheck — specification v1
+# Pickforge Talanton — specification v1
 
-PickCheck was formerly named complexity-gate. Since 0.3.0 the binary, packages,
-hook commands, config files, and state paths use the `pickcheck` name; old
+Pickforge Talanton (`talanton`) was formerly named PickCheck (and before 0.3.0,
+`complexity-gate`). During the `0.x` compatibility window (at least 6 months and
+through all `0.x` releases until `v1.0.0`), the `pickcheck` CLI alias,
+`.pickcheck.json` fallback, and existing `~/.pickforge/pickcheck/` state
+directory remain supported without silent migration. Pre-0.3.0 `complexity-gate`
 files are neither read nor migrated.
 
 One static binary that measures function complexity with tree-sitter and blocks
@@ -9,9 +12,8 @@ coding agents from finishing while the functions they
 changed exceed the limits. No external linters. Manual counting by a model is
 never an accepted measurement.
 
-This document is the contract. Implementation, tests, and the harness package in
-`pickforge-platform/packages/pickcheck` follow it; deviations are reported
-in the PR, not decided silently.
+This document is the contract. Implementation, tests, and the harness installer
+package follow it; deviations are reported in the PR, not decided silently.
 
 ## Non-goals
 
@@ -21,7 +23,7 @@ in the PR, not decided silently.
 - Replacing repo-level CI gates (ESLint/clippy). Those stay; this is the
   agent-side gate.
 
-pickcheck measures how hard code is to *read*. It does not enforce policy.
+`talanton` measures how hard code is to *read*. It does not enforce policy.
 Rules of the form "this API is banned", "errors must be typed", "no `any`", or
 "no `unwrap()`" belong to clippy, ESLint, oxlint, and `dart analyze`, which
 already own them, resolve types, and see the whole program. Such rules need
@@ -29,7 +31,7 @@ per-language allowlists and cross-file resolution that a single-file syntactic
 analyzer cannot provide honestly, so they stay out of scope even when the
 underlying problem is real.
 
-The test budget (`pickcheck tests`) is a size measure of the repository: test
+The test budget (`talanton tests`) is a size measure of the repository: test
 lines against source lines, held under a ceiling the repository sets. It is
 not a policy rule about APIs, and it does not judge whether a test is good,
 covers anything, or should exist.
@@ -1587,9 +1589,9 @@ per grammar, node kinds whose name contains `if`, `for`, `while`, `loop`, `match
 
 ### `update`
 
-PickCheck never replaces itself on its own. A new version of the gate can fail
+Pickforge Talanton never replaces itself on its own. A new version of the gate can fail
 code that passed before, so the version changes only when the user runs
-`pickcheck update`.
+`talanton update`.
 
 A release is described by `update.json`, an asset of the GitHub release:
 
@@ -1639,18 +1641,18 @@ the latest release's `update.json` monthly before `expires` lapses).
    (outside the temporary staging directory) before the swap so a rollback
    restores both binaries and never deletes the backup if rollback itself fails.
 
-It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
+It prints `updated talanton <old> to <new>; the previous binary is <path>`.
 For a binary inside an npm package it adds one `note:` line, see Limits.
-`pickcheck update --check` does steps 1 to 3, checks that the release has a
+`talanton update --check` does steps 1 to 4, checks that the release has a
 build for this platform, and prints
-`pickcheck <new> is available (this is <old>); run 'pickcheck update'` or the
+`talanton <new> is available (this is <old>); run 'talanton update'` or the
 up-to-date line. Both exit 0, or 2 with a one-line error; a failed update
 leaves the old binary in place.
 
-Only one `pickcheck update` installs at a time. It holds a lock on
-`.pickcheck-update.lock` next to the binary, so the lock covers every user and
+Only one `talanton update` installs at a time. It holds a lock on
+`.talanton-update.lock` next to the binary, so the lock covers every user and
 every state directory, and a second one exits 2 with
-`another pickcheck update is running`. The empty lock file stays there. Under the lock it reads the version of
+`another talanton update is running`. The empty lock file stays there. Under the lock it reads the version of
 the binary on disk with `--version`. When another process already installed a
 newer version, that version is the one that a release must beat, so an update
 that started earlier never puts an older release back.
@@ -1688,7 +1690,7 @@ release build looks for a newer release at most once in 24 hours, with a
 stderr at most once in 24 hours:
 
 ```
-note: pickcheck 0.6.0 is available (this is 0.5.0); run 'pickcheck update'
+note: talanton 0.6.0 is available (this is 0.5.0); run 'talanton update'
 ```
 
 Stdout and the exit code never change, and a failed lookup is silent. With
@@ -1709,7 +1711,7 @@ line:
 
 The opt-out is an environment variable and not a config key, so that a
 repository cannot turn a request of the user's machine on or off. The lookup
-sends the `pickcheck/<version>` user agent and nothing about the checked code.
+sends the `talanton/<version>` user agent and nothing about the checked code.
 
 `doctor` prints the saved state as `update: <state>`. It makes no request and
 prints no notice, so its output never contradicts itself. After a lookup that
@@ -1826,7 +1828,7 @@ Per the Pickforge gate baseline: `cargo test --workspace --locked --all-targets`
 osv-scanner jobs; `Swatinem/rust-cache@v2` in every workflow including release;
 `cargo-dist` release workflow producing linux-x86_64, linux-aarch64,
 macos-aarch64, macos-x86_64, windows-x86_64 archives with checksums. The binary
-gates itself: CI runs `pickcheck check crates` and fails on violations.
+gates itself: CI runs `cargo run -- check crates` and fails on violations.
 
 The `gitleaks` CI job scopes its scan by trigger so a finding on an unrelated
 branch never fails other pull requests: on `pull_request` it scans only
@@ -1882,11 +1884,11 @@ workspace root; a relative path resolves against it:
 
 ```sh
 scripts/fetch-corpus.sh target/corpus
-PICKCHECK_CORPUS_DIR=target/corpus cargo test -p pickcheck-core --test corpus --release --locked -- --ignored
+TALANTON_CORPUS_DIR=target/corpus cargo test -p pickforge-talanton-core --test corpus --release --locked -- --ignored
 ```
 
-Add `PICKCHECK_CORPUS_UPDATE=1` to the second command to regenerate the
-snapshot. Add `PICKCHECK_CORPUS_LISTING=<file>` to write one line per measured
+Add `TALANTON_CORPUS_UPDATE=1` (or `PICKCHECK_CORPUS_UPDATE=1`) to the second command to regenerate the
+snapshot. Add `TALANTON_CORPUS_LISTING=<file>` (or `PICKCHECK_CORPUS_LISTING=<file>`) to write one line per measured
 function. When only a digest moves, write a listing from each build and compare
 the two with `diff`. Plain `cargo test` never fetches the corpus.
 
@@ -1911,15 +1913,16 @@ flags after `scripts/fuzz.sh` for longer local campaigns.
 
 ```
 Cargo.toml                 # workspace (excludes fuzz/)
-crates/core/               # pickcheck-core: parsing, metrics, config, diff spans
-crates/cli/                # pickcheck: clap CLI, hooks, doctor
+crates/core/               # pickforge-talanton-core: parsing, metrics, config, diff spans
+crates/cli/                # pickforge-talanton: clap CLI (`talanton` + `pickcheck` alias), hooks, doctor, update
 fuzz/                      # standalone cargo-fuzz target for parse_source
 config.default.json
 docs/spec.md  docs/hooks.md
-docs/assets/branding/      # PickCheck marks, README art, social card
+docs/assets/branding/      # Pickforge Talanton Brand v3 plates, marks, Athena bust, studio colophon
 tests/fixtures/<language>/
 tests/corpus/              # pinned corpus manifest and snapshot
-scripts/fetch-corpus.sh  scripts/fuzz.sh  scripts/update-manifest.sh
-.github/workflows/{ci,release}.yml
+scripts/install.sh  scripts/install.ps1  scripts/update-manifest.sh
+scripts/action-install.sh  scripts/action-check.sh  scripts/fetch-corpus.sh  scripts/fuzz.sh
+.github/workflows/{ci,release,refresh-update-manifest}.yml
 clippy.toml  osv-scanner.toml
 ```

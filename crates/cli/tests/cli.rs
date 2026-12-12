@@ -2237,7 +2237,7 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
         .unwrap();
     let install_script = repo_root.join("scripts/action-install.sh");
     let check_script = repo_root.join("scripts/action-check.sh");
-    let bin_path = Path::new(env!("CARGO_BIN_EXE_pickcheck"));
+    let bin_path = Path::new(env!("CARGO_BIN_EXE_talanton"));
     let version = env!("CARGO_PKG_VERSION");
 
     let (os_name, arch_name, target) = match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -2251,19 +2251,19 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
     let tmp = tempfile::tempdir().unwrap();
     let release_dir = tmp.path().join("releases").join(format!("v{version}"));
     let pack_root = tmp.path().join("pack");
-    let folder = pack_root.join(format!("pickcheck-{target}"));
+    let folder = pack_root.join(format!("pickforge-talanton-{target}"));
     fs::create_dir_all(&release_dir).unwrap();
     fs::create_dir_all(&folder).unwrap();
-    fs::copy(bin_path, folder.join("pickcheck")).unwrap();
+    fs::copy(bin_path, folder.join("talanton")).unwrap();
 
-    let archive_name = format!("pickcheck-{target}.tar.xz");
+    let archive_name = format!("pickforge-talanton-{target}.tar.xz");
     let archive_path = release_dir.join(&archive_name);
     let tar_status = Command::new("tar")
         .args(["-cJf"])
         .arg(&archive_path)
         .arg("-C")
         .arg(&pack_root)
-        .arg(format!("pickcheck-{target}"))
+        .arg(format!("pickforge-talanton-{target}"))
         .status()
         .unwrap();
     assert!(tar_status.success());
@@ -2297,7 +2297,7 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
             "--dest",
         ])
         .arg(&dest_dir)
-        .env("PICKCHECK_VERSION", version)
+        .env("TALANTON_VERSION", version)
         .env("GITHUB_OUTPUT", &gh_output)
         .output()
         .unwrap();
@@ -2324,8 +2324,8 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
             "--arch",
             arch_name,
         ])
-        .env("PICKCHECK_VERSION", version)
-        .env("PICKCHECK_SHA256", "0".repeat(64))
+        .env("TALANTON_VERSION", version)
+        .env("TALANTON_SHA256", "0".repeat(64))
         .output()
         .unwrap();
     assert!(!bad_sha.status.success());
@@ -2348,13 +2348,13 @@ fn action_scripts_verify_checksums_and_propagate_sarif_and_exit_codes() {
     commit_all(&git_dir, "initial");
     git(&git_dir, &["checkout", "-qb", "pr"]);
 
-    let sarif_path = git_dir.join("reports/pickcheck.sarif");
+    let sarif_path = git_dir.join("reports/talanton.sarif");
     let check_out = tmp.path().join("check_output");
     fs::write(&check_out, "").unwrap();
     let clean = Command::new("bash")
         .arg(&check_script)
         .current_dir(&git_dir)
-        .env("PICKCHECK_BIN", installed_bin)
+        .env("TALANTON_BIN", installed_bin)
         .env("INPUT_BASE", "main")
         .env("INPUT_FAIL_ON", "new,worsened,unmatched")
         .env("INPUT_SARIF_FILE", &sarif_path)
