@@ -162,26 +162,28 @@ fn swap_with_rollback_preserves_earlier_prev_on_failure() {
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("talanton");
     let previous = dir.path().join("talanton.prev");
+    let backup = earlier_backup_path(&previous);
     fs::write(&binary, "v2").unwrap();
     fs::write(&previous, "v1").unwrap();
 
-    // Failing to move the missing new binary restores both `binary` and `previous`.
+    // Failing to move the missing new binary restores both `binary` and `previous`,
+    // leaving no leftover `.bak` file behind.
     let staging = Staging::new(dir.path()).unwrap();
     let missing = staging.path().join("missing");
     assert!(
-        swap_with_rollback(&binary, &missing, &previous, staging.path(), 1, Duration::from_millis(1))
-            .is_err()
+        swap_with_rollback(&binary, &missing, &previous, 1, Duration::from_millis(1)).is_err()
     );
     assert_eq!(fs::read_to_string(&binary).unwrap(), "v2");
     assert_eq!(fs::read_to_string(&previous).unwrap(), "v1");
+    assert!(!backup.exists());
 
-    // A successful swap replaces `binary` and rotates `previous`.
+    // A successful swap replaces `binary`, rotates `previous`, and removes `.bak`.
     let fresh = staging.path().join("fresh");
     fs::write(&fresh, "v3").unwrap();
-    swap_with_rollback(&binary, &fresh, &previous, staging.path(), 1, Duration::from_millis(1))
-        .unwrap();
+    swap_with_rollback(&binary, &fresh, &previous, 1, Duration::from_millis(1)).unwrap();
     assert_eq!(fs::read_to_string(&binary).unwrap(), "v3");
     assert_eq!(fs::read_to_string(&previous).unwrap(), "v2");
+    assert!(!backup.exists());
 }
 
 #[test]
@@ -269,7 +271,7 @@ fn current_version_is_left_alone() {
     let held = super::super::lock(&lock).unwrap().unwrap();
     let error = install(&context(&fetch, "0.5.0"), &binary, &lock).unwrap_err();
     assert_eq!(error.to_string(), "another talanton update is running");
-    assert_eq!(server.requests(), 1);
+    assert_eq!(server.requests(), 2);
     drop(held);
 }
 
@@ -357,7 +359,7 @@ mod unix {
         )
         .unwrap();
         assert_eq!(outcome, Outcome::Current(version("9.9.9")));
-        assert_eq!(server.requests(), 1);
+        assert_eq!(server.requests(), 2);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
@@ -390,11 +392,17 @@ mod unix {
     }
 
     #[test]
-    fn version_probe_times_out_for_hung_binary() {
+    fn version_probe_times_out_for_hung_binary_or_leaked_stdout() {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("talanton");
         script(&binary, "sleep 30");
         let error = version_of_with_timeout(&binary, Duration::from_millis(80)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        // Even when the direct child exits immediately, a background descendant
+        // keeping stdout open must still respect the deadline.
+        script(&binary, "sleep 2 & echo 'talanton 9.9.9'");
+        let error = version_of_with_timeout(&binary, Duration::from_millis(120)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 

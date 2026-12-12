@@ -175,7 +175,7 @@ mod unix {
         assert!(bin_dir.join("talanton.prev").is_file());
         assert!(bin_dir.join("pickcheck.prev").is_file());
 
-        // Expired manifest is rejected.
+        // Expired manifest is rejected for `latest` installs.
         let expired_dir = tempfile::tempdir().unwrap();
         let (expired_url, expired_key) = build_fixture(expired_dir.path(), "9.9.9", 100);
         let mut expired_cmd = Command::new("/bin/sh");
@@ -192,6 +192,24 @@ mod unix {
             String::from_utf8_lossy(&expired.stderr).contains("expired"),
             "stderr: {}",
             String::from_utf8_lossy(&expired.stderr)
+        );
+
+        // Explicitly pinned `--version 9.9.9` still installs a superseded/expired historical release
+        // once signature and exact version match.
+        let mut pinned_cmd = Command::new("/bin/sh");
+        pinned_cmd
+            .arg(&script)
+            .args(["--version", "9.9.9"])
+            .args(["--bin-dir", expired_dir.path().join("pinned-bin").to_str().unwrap()])
+            .args(["--release-base-url", &expired_url]);
+        if let Some(key) = &expired_key {
+            pinned_cmd.args(["--public-key", key, "--require-signature"]);
+        }
+        let pinned = pinned_cmd.output().unwrap();
+        assert!(
+            pinned.status.success(),
+            "pinned historical install failed:\nstderr: {}",
+            String::from_utf8_lossy(&pinned.stderr)
         );
     }
 }

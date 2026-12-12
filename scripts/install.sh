@@ -135,7 +135,7 @@ json_asset_fields() {
 
 verify_expiry() {
   expires=$1
-  [ -n "$expires" ] || return 0
+  [ -n "$expires" ] || die "the release update manifest has no expiry"
   now=$(date -u +%s)
   if [ "$now" -gt "$expires" ]; then
     die "the release update manifest has expired"
@@ -307,8 +307,13 @@ main() {
   fetch_url "$manifest_url" "$work/update.json"
   version=$(json_top_string "$work/update.json" "version")
   [ -n "$version" ] || die "cannot read version from update.json"
-  expires=$(json_top_uint "$work/update.json" "expires")
-  verify_expiry "$expires"
+  if [ -n "$req_version" ]; then
+    [ "$version" = "$clean_ver" ] \
+      || die "manifest version '$version' does not match requested '$clean_ver'"
+  else
+    expires=$(json_top_uint "$work/update.json" "expires")
+    verify_expiry "$expires"
+  fi
 
   fetch_url "$base_url/download/v$version/update.json.minisig" "$work/update.json.minisig"
   verify_signature "$work/update.json" "$work/update.json.minisig" "$pub_key" "$require_sig"

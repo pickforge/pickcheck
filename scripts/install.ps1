@@ -123,14 +123,15 @@ function Ensure-UserPath {
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
     $parts = @()
     if ($current) {
-        $parts = $current.Split(";") | Where-Object { $_ -ne "" }
+        $parts = @($current.Split(";") | Where-Object { $_ -ne "" })
     }
     $normalized = $Dir.TrimEnd("\")
-    $already = $parts | Where-Object { $_.TrimEnd("\").Equals($normalized, [StringComparison]::OrdinalIgnoreCase) }
-    if (-not $already) {
+    $already = @($parts | Where-Object { $_.TrimEnd("\").Equals($normalized, [StringComparison]::OrdinalIgnoreCase) })
+    if ($already.Count -eq 0) {
         $next = ($parts + $Dir) -join ";"
         [Environment]::SetEnvironmentVariable("Path", $next, "User")
-        if (-not (($env:Path.Split(";") | Where-Object { $_.TrimEnd("\").Equals($normalized, [StringComparison]::OrdinalIgnoreCase) }))) {
+        $sessionParts = @($env:Path.Split(";") | Where-Object { $_.TrimEnd("\").Equals($normalized, [StringComparison]::OrdinalIgnoreCase) })
+        if ($sessionParts.Count -eq 0) {
             $env:Path = "$Dir;$env:Path"
         }
         Write-Host "Added $Dir to your User PATH. Restart open terminals to pick it up."
@@ -162,7 +163,14 @@ try {
     if (-not $resolvedVersion) {
         throw "cannot read version from update.json"
     }
-    if ($null -ne $manifest.expires) {
+    if ($Version) {
+        if ($resolvedVersion -ne $cleanVer) {
+            throw "manifest version '$resolvedVersion' does not match requested '$cleanVer'"
+        }
+    } else {
+        if ($null -eq $manifest.expires) {
+            throw "the release update manifest has no expiry"
+        }
         $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         if ($nowUnix -gt [int64]$manifest.expires) {
             throw "the release update manifest has expired"

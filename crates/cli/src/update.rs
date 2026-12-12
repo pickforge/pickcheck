@@ -385,27 +385,24 @@ fn status(context: &Context<'_>, enabled: bool, state: &State) -> String {
 }
 
 /// The latest release when it is newer than `current` and has a build for
-/// this platform. When the manifest carries a signed `expires` timestamp, the
-/// signature and expiry are checked even when `version` is not newer, so an
-/// expired manifest cannot hide a newer release.
+/// this platform. Always verifies the Ed25519 signature and requires a valid,
+/// unexpired `expires` timestamp even when `version` is not newer, so replaying
+/// an old or pre-expiry signed manifest cannot hide a newer release.
 fn latest(context: &Context<'_>, current: &Version, now: u64) -> Result<Option<Release>> {
     let timeout = context.manifest_timeout;
     let bytes = (context.fetch)(MANIFEST_URL, MAX_MANIFEST_BYTES, timeout)?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).context("unreadable update manifest")?;
     let version = Version::parse(&manifest.version).context("invalid version in the manifest")?;
-    let newer = is_newer(&version, current);
-    if !newer && manifest.expires.is_none() {
-        return Ok(None);
-    }
     let signature = (context.fetch)(&signature_url(&version), MAX_SIGNATURE_BYTES, timeout)?;
     verify(&bytes, &signature, context.key)?;
-    if let Some(expires) = manifest.expires
-        && now > expires
-    {
+    let Some(expires) = manifest.expires else {
+        bail!("the update manifest has no expiry");
+    };
+    if now > expires {
         bail!("the update manifest has expired");
     }
-    if !newer {
+    if !is_newer(&version, current) {
         return Ok(None);
     }
     let (name, asset) = select_asset(&manifest, &version, context.target)?;

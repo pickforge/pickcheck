@@ -5,15 +5,17 @@ use super::*;
 /// `crates/cli/tests/fixtures/update`: a manifest from
 /// `scripts/update-manifest.sh`, signed by the minisign program with a key
 /// that was deleted afterwards, and the archive that the manifest names.
-pub(super) const TEST_KEY: &str = "RWRLH8ey6CMC3UUNv7WI/4y/InY0X8UmG58mWzOA17el4EzJ7P7okfl1";
-pub(super) const MANIFEST: &[u8] = include_bytes!("../../tests/fixtures/update/update.json");
-pub(super) const SIGNATURE: &[u8] =
-    include_bytes!("../../tests/fixtures/update/update.json.minisig");
-const EXPIRING_TEST_KEY: &str = "RWSfvcAptpzB3wbupjlJVwSnVk+zRs/pFRRLtLsAdBWFX3h4ZmuPzbpX";
-const EXPIRING_MANIFEST: &[u8] =
+pub(super) const TEST_KEY: &str = "RWR/Lngheh2TC+Dv7u/AE9vG2DqhomAdYB6iC3njIh3U+4aFoFPkH4SF";
+pub(super) const MANIFEST: &[u8] =
     include_bytes!("../../tests/fixtures/update/update-expiring.json");
-const EXPIRING_SIGNATURE: &[u8] =
+pub(super) const SIGNATURE: &[u8] =
     include_bytes!("../../tests/fixtures/update/update-expiring.json.minisig");
+/// Legacy signed fixture without an `expires` field; must be rejected to close freeze attacks.
+const LEGACY_NO_EXPIRY_KEY: &str = "RWRLH8ey6CMC3UUNv7WI/4y/InY0X8UmG58mWzOA17el4EzJ7P7okfl1";
+const LEGACY_NO_EXPIRY_MANIFEST: &[u8] =
+    include_bytes!("../../tests/fixtures/update/update.json");
+const LEGACY_NO_EXPIRY_SIGNATURE: &[u8] =
+    include_bytes!("../../tests/fixtures/update/update.json.minisig");
 pub(super) const TARGET: &str = "test-target";
 
 pub(super) fn signature_of_fixture() -> String {
@@ -135,52 +137,63 @@ fn latest_offers_the_build_of_a_newer_signed_release() {
 }
 
 #[test]
-fn latest_reads_no_signature_when_nothing_is_newer() {
+fn latest_verifies_signature_and_expiry_even_when_nothing_is_newer() {
     let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
     let context = context(&fetch, "0.5.0");
     assert!(latest(&context, &version("9.9.9"), 1_000_000).unwrap().is_none());
     assert!(latest(&context, &version("10.0.0"), 1_000_000).unwrap().is_none());
-    assert_eq!(*server.asked.borrow(), [MANIFEST_URL, MANIFEST_URL]);
+    assert_eq!(
+        *server.asked.borrow(),
+        [
+            MANIFEST_URL,
+            &signature_of_fixture(),
+            MANIFEST_URL,
+            &signature_of_fixture(),
+        ]
+    );
 }
 
 #[test]
-fn latest_enforces_signed_manifest_expiry() {
-    let server = Server::new()
-        .with(MANIFEST_URL, EXPIRING_MANIFEST)
-        .with(&signature_of_fixture(), EXPIRING_SIGNATURE);
+fn latest_enforces_signed_manifest_expiry_and_rejects_missing_expiry() {
+    let server = Server::new();
     let fetch = |url: &str, limit: u64, _: Duration| server.fetch(url, limit);
-    let mut ctx = context(&fetch, "0.5.0");
-    ctx.key = EXPIRING_TEST_KEY;
+    let ctx = context(&fetch, "0.5.0");
 
-    // Unexpired manifest offers the primary pickforge-talanton-* archive.
-    let release = latest(&ctx, &version("0.5.0"), 2_000_000).unwrap().unwrap();
-    assert_eq!(release.name, "pickforge-talanton-test-target.tar.xz");
-
-    // Unexpired equal version still verifies the signature and returns None.
-    assert!(latest(&ctx, &version("9.9.9"), 2_000_000).unwrap().is_none());
+    // Unexpired manifest offers the build.
+    let release = latest(&ctx, &version("0.5.0"), 4_000_000_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(release.name, "pickcheck-test-target.tar.xz");
 
     // Expired manifest fails even when version == current (blocks freeze attacks).
-    let error = latest(&ctx, &version("9.9.9"), 2_000_001).unwrap_err();
+    let error = latest(&ctx, &version("9.9.9"), 4_000_000_001).unwrap_err();
     assert_eq!(error.to_string(), "the update manifest has expired");
-    let error = latest(&ctx, &version("0.5.0"), 2_000_001).unwrap_err();
+    let error = latest(&ctx, &version("0.5.0"), 4_000_000_001).unwrap_err();
     assert_eq!(error.to_string(), "the update manifest has expired");
 
     // Extending `expires` without the signing key fails signature verification.
-    let forged = String::from_utf8(EXPIRING_MANIFEST.to_vec())
+    let forged = String::from_utf8(MANIFEST.to_vec())
         .unwrap()
-        .replace("2000000", "9999999");
-    let forged_server = Server::new()
-        .with(MANIFEST_URL, forged.as_bytes())
-        .with(&signature_of_fixture(), EXPIRING_SIGNATURE);
+        .replace("4000000000", "9999999999");
+    let forged_server = Server::new().with(MANIFEST_URL, forged.as_bytes());
     let fetch_forged = |url: &str, limit: u64, _: Duration| forged_server.fetch(url, limit);
-    let mut forged_ctx = context(&fetch_forged, "9.9.9");
-    forged_ctx.key = EXPIRING_TEST_KEY;
-    let error = latest(&forged_ctx, &version("9.9.9"), 2_000_001).unwrap_err();
+    let forged_ctx = context(&fetch_forged, "9.9.9");
+    let error = latest(&forged_ctx, &version("9.9.9"), 4_000_000_001).unwrap_err();
     assert_eq!(
         error.to_string(),
         "the update manifest signature does not match"
     );
+
+    // Replaying a legacy signed manifest without `expires` is rejected even when version <= current.
+    let legacy_server = Server::new()
+        .with(MANIFEST_URL, LEGACY_NO_EXPIRY_MANIFEST)
+        .with(&signature_of_fixture(), LEGACY_NO_EXPIRY_SIGNATURE);
+    let fetch_legacy = |url: &str, limit: u64, _: Duration| legacy_server.fetch(url, limit);
+    let mut legacy_ctx = context(&fetch_legacy, "9.9.9");
+    legacy_ctx.key = LEGACY_NO_EXPIRY_KEY;
+    let error = latest(&legacy_ctx, &version("9.9.9"), 1_000_000).unwrap_err();
+    assert_eq!(error.to_string(), "the update manifest has no expiry");
 }
 
 #[test]

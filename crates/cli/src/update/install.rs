@@ -7,6 +7,7 @@ use std::{
     io::{self, Read as _},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -268,13 +269,15 @@ fn check_runs(binary: &Path, version: &Version) -> Result<()> {
 }
 
 /// The version that a binary prints for `--version`, or `None` when it fails
-/// or prints something else. Bounded by `PROBE_TIMEOUT` so a hung binary cannot
-/// stall an update.
+/// or prints something else. Both process exit and stdout collection are
+/// bounded by `PROBE_TIMEOUT` so a hung binary or leaked descendant stdout
+/// cannot stall an update.
 fn version_of(binary: &Path) -> io::Result<Option<Version>> {
     version_of_with_timeout(binary, PROBE_TIMEOUT)
 }
 
 fn version_of_with_timeout(binary: &Path, timeout: Duration) -> io::Result<Option<Version>> {
+    let deadline = Instant::now() + timeout;
     let mut command = Command::new(binary);
     command
         .arg("--version")
@@ -282,13 +285,23 @@ fn version_of_with_timeout(binary: &Path, timeout: Duration) -> io::Result<Optio
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = net::retry_busy(|| command.spawn())?;
-    let status = wait_for_child(&mut child, timeout)?;
-    let mut printed = String::new();
+    let (tx, rx) = mpsc::sync_channel(1);
     if let Some(stdout) = child.stdout.take() {
-        let _ = stdout
-            .take(MAX_VERSION_STDOUT_BYTES)
-            .read_to_string(&mut printed);
+        std::thread::spawn(move || {
+            let mut printed = String::new();
+            let _ = stdout
+                .take(MAX_VERSION_STDOUT_BYTES)
+                .read_to_string(&mut printed);
+            let _ = tx.send(printed);
+        });
+    } else {
+        let _ = tx.send(String::new());
     }
+    let status = wait_for_child(&mut child, deadline)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let printed = rx
+        .recv_timeout(remaining)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "version probe output timed out"))?;
     let trimmed = printed.trim();
     let version = trimmed
         .strip_prefix("talanton ")
@@ -298,8 +311,7 @@ fn version_of_with_timeout(binary: &Path, timeout: Duration) -> io::Result<Optio
     Ok(version)
 }
 
-fn wait_for_child(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
-    let deadline = Instant::now() + timeout;
+fn wait_for_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -373,23 +385,29 @@ fn keep_access(binary: &Path, new: &Path) -> io::Result<()> {
 
 /// Windows refuses to overwrite a program that runs, but lets it be renamed.
 #[cfg(not(unix))]
-fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> io::Result<()> {
-    swap_with_rollback(binary, new, previous, staging, 20, Duration::from_millis(100))
+fn swap(binary: &Path, new: &Path, previous: &Path, _staging: &Path) -> io::Result<()> {
+    swap_with_rollback(binary, new, previous, 20, Duration::from_millis(100))
+}
+
+#[cfg(any(not(unix), test))]
+fn earlier_backup_path(previous: &Path) -> PathBuf {
+    let mut path = previous.as_os_str().to_owned();
+    path.push(".bak");
+    PathBuf::from(path)
 }
 
 /// Renames `binary` to `previous`, then `new` to `binary` with retries. Any
-/// earlier `previous` file is stashed inside `staging` first so a failed rename
-/// restores both `binary` and the earlier `previous`.
+/// earlier `previous` file is stashed beside `previous` (outside `staging`) so
+/// it is never deleted by staging cleanup if rollback itself fails.
 #[cfg(any(not(unix), test))]
 fn swap_with_rollback(
     binary: &Path,
     new: &Path,
     previous: &Path,
-    staging: &Path,
     retries: usize,
     delay: Duration,
 ) -> io::Result<()> {
-    let earlier = staging.join("earlier.prev");
+    let earlier = earlier_backup_path(previous);
     let had_earlier = if previous.exists() {
         fs::rename(previous, &earlier)?;
         true
@@ -406,14 +424,18 @@ fn swap_with_rollback(
     let mut tries = 0;
     loop {
         match fs::rename(new, binary) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                if had_earlier {
+                    let _ = fs::remove_file(&earlier);
+                }
+                return Ok(());
+            }
             Err(_) if tries < retries => {
                 tries += 1;
                 std::thread::sleep(delay);
             }
             Err(error) => {
-                let _ = fs::rename(previous, binary);
-                if had_earlier {
+                if fs::rename(previous, binary).is_ok() && had_earlier {
                     let _ = fs::rename(&earlier, previous);
                 }
                 return Err(error);

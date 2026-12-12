@@ -1614,29 +1614,30 @@ the latest release's `update.json` monthly before `expires` lapses).
 
 1. Reads `update.json` of the latest published release. Drafts and prereleases
    are not the latest release.
-2. When `expires` is present, fetches `update.json.minisig` for the manifest's
-   `v<version>` tag, checks the Ed25519 signature over the exact manifest bytes,
-   and rejects the manifest if `now > expires`. This closes freeze attacks where
-   an attacker replays an older signed manifest to hide a newer release.
+2. Fetches `update.json.minisig` for the manifest's `v<version>` tag, checks the
+   Ed25519 signature over the exact manifest bytes against the built-in public
+   key, and requires a valid `expires` timestamp with `now <= expires`. Missing
+   or expired manifests are rejected even when `version <= current`, closing
+   freeze attacks where an attacker replays an old signed manifest to hide a
+   newer release.
 3. Stops with `talanton <version> is up to date` unless the manifest names a
    stable version that is strictly newer by SemVer precedence. An equal, older,
    or prerelease version is never installed.
-4. For older manifests without `expires`, verifies `update.json.minisig` of the
-   `v<version>` tag before downloading anything.
-5. Downloads the archive of its own target from that release and checks its
+4. Downloads the archive of its own target from that release and checks its
    size and SHA-256 against the manifest.
-6. Unpacks the archive into a private folder next to the binary, without the
+5. Unpacks the archive into a private folder next to the binary, without the
    file owner that the archive names, and runs the new binary with `--version`
-   (bounded by a 5-second timeout). It must exit 0 and print `talanton <version>`
-   (or `pickcheck <version>` during the compatibility transition).
-7. Renames the new binary over the old one and keeps the old one next to it as
+   (bounded by a 5-second timeout covering both process exit and stdout
+   collection). It must exit 0 and print `talanton <version>` (or
+   `pickcheck <version>` during the compatibility transition).
+6. Renames the new binary over the old one and keeps the old one next to it as
    `talanton.prev` (`talanton.exe.prev` on Windows). On Unix the rename is
    atomic, the new binary keeps the owner, the group, and the permission
    bits of the old one, and both the new binary and any copy-fallback `.prev`
    strip setuid and setgid bits. When the owner or the group cannot be kept,
-   the mode is 0755. On Windows, an earlier `.prev` is stashed inside the
-   staging directory before the swap so a rollback after rename retries restores
-   both the current binary and the earlier `.prev`.
+   the mode is 0755. On Windows, an earlier `.prev` is stashed beside `.prev`
+   (outside the temporary staging directory) before the swap so a rollback
+   restores both binaries and never deletes the backup if rollback itself fails.
 
 It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
 For a binary inside an npm package it adds one `note:` line, see Limits.
@@ -1673,9 +1674,13 @@ Limits:
 - Standalone native installers (`scripts/install.sh` for Linux/macOS in POSIX
   `sh` and `scripts/install.ps1` for Windows PowerShell) install both `talanton`
   and the `pickcheck` compatibility alias into a user-writable directory without
-  Node.js or `sudo`, verifying `update.json` expiry, archive byte size, SHA-256,
-  and `update.json.minisig` whenever `minisign` is installed (or strictly under
-  `--require-signature` / `-RequireSignature`).
+  Node.js or `sudo`. They require an unexpired `expires` timestamp on `latest`
+  installs (and exact version match on pinned `--version` / `-Version`
+  installs), verify archive byte size and SHA-256 unconditionally, and verify
+  `update.json.minisig` against the embedded public key whenever `minisign` is
+  on `PATH` (or fail closed under `--require-signature` / `-RequireSignature`;
+  stock Linux/macOS/Windows images do not preinstall `minisign`, while
+  subsequent `talanton update` runs verify Ed25519 natively inside the binary).
 
 Notice. After `check`, `explain`, `tests`, and `init` exit without an error, a
 release build looks for a newer release at most once in 24 hours, with a
