@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use pickcheck_core::{BudgetOptions, BudgetReport, BudgetSize, BudgetStatus, measure_budget};
 use serde::Serialize;
 
-use crate::Format;
+use crate::{Format, style::Palette};
 
 pub(crate) fn run(
     path: Option<&Path>,
@@ -12,6 +12,7 @@ pub(crate) fn run(
     fail_on: Option<&str>,
     format: Format,
     config: Option<&Path>,
+    palette: Palette,
 ) -> Result<u8> {
     let fail_on = match fail_on {
         Some(value) => parse_fail_on(value)?,
@@ -26,7 +27,7 @@ pub(crate) fn run(
     })?;
     let fails = report.status == BudgetStatus::Over || fail_on.contains(&report.status);
     match format {
-        Format::Text => print!("{}", text(&report, fails)),
+        Format::Text => print!("{}", text(&report, fails, palette)),
         Format::Json => println!("{}", serde_json::to_string_pretty(&json(&report))?),
     }
     Ok(u8::from(fails))
@@ -45,7 +46,7 @@ fn parse_fail_on(value: &str) -> Result<Vec<BudgetStatus>> {
     Ok(statuses)
 }
 
-fn text(report: &BudgetReport, fails: bool) -> String {
+fn text(report: &BudgetReport, fails: bool, palette: Palette) -> String {
     let label = match (report.status, fails) {
         (_, true) => "FAIL",
         (BudgetStatus::Ok, false) => "PASS",
@@ -65,7 +66,8 @@ fn text(report: &BudgetReport, fails: bool) -> String {
     };
     let mut lines = vec![
         format!(
-            "{label} tests {}  ratio {}{ceiling}{status}",
+            "{} tests {}  ratio {}{ceiling}{status}",
+            palette.label(label),
             report.scope.display(),
             ratio(current)
         ),
@@ -83,12 +85,12 @@ fn text(report: &BudgetReport, fails: bool) -> String {
         ),
     ];
     if let Some(base) = base {
-        lines.push(format!(
+        lines.push(palette.muted(&format!(
             "base source {} lines, tests {} lines, ratio {}",
             base.source_lines,
             base.test_lines,
             ratio(base)
-        ));
+        )));
     }
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
