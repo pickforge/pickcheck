@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/branding/pickcheck-lockup-horizontal.svg" alt="PickCheck" width="560">
+  <img src="docs/assets/branding/pickcheck-lockup-horizontal.svg" alt="PickCheck — Pickforge Studio" width="100%">
 </p>
 
 # PickCheck
@@ -124,7 +124,7 @@ default (`hook.fail_on`). Field mappings and limitations are in
 [`docs/hooks.md`](docs/hooks.md).
 
 <p align="center">
-  <img src="docs/assets/branding/pickcheck-stop-hook-mock.svg" alt="PICKCHECK · STOP HOOK — a changed function over the complexity limit blocks the agent's Stop" width="900">
+  <img src="docs/assets/branding/pickcheck-stop-hook-mock.svg" alt="PickCheck — Stop blocked diptych with Athena and authenticate" width="100%">
 </p>
 
 ### Test budget
@@ -250,6 +250,6 @@ MIT — see [LICENSE](LICENSE).
 
 <p align="center">
   <a href="https://pickforge.dev">
-    <img src="docs/assets/branding/pickforge-studio-footer.svg" alt="Pickforge Studio — local-first, open source, built for people who ship" width="560">
+    <img src="docs/assets/branding/pickforge-studio-footer.svg" alt="Pickforge Studio" width="100%">
   </a>
 </p>
