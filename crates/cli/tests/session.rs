@@ -1106,6 +1106,40 @@ fn one_event_runs_each_git_command_once() {
     assert_eq!(commands.len(), 9, "{commands:#?}");
 }
 
+/// Multiple violating files batch their base blob lookups into one `ls-tree`
+/// and one `cat-file --batch` instead of spawning two Git processes per file.
+#[test]
+fn multiple_violating_files_batch_their_base_blob_reads() {
+    let names = ["f1.js", "f2.js", "f3.js", "f4.js", "f5.js"];
+    let contents = names.map(|name| simple(name.trim_end_matches(".js")));
+    let files = names
+        .iter()
+        .zip(&contents)
+        .map(|(name, content)| (*name, content.as_str()))
+        .collect::<Vec<_>>();
+    let (dir, state) = repo(&files);
+    let root = dir.path();
+    start(&state, root, "batch-base");
+    for name in names {
+        fs::write(root.join(name), violating(name.trim_end_matches(".js"), 16)).unwrap();
+    }
+    let input = json!({"hook_event_name":"Stop", "session_id":"batch-base", "cwd":root});
+    let (output, commands) = traced(&state, &input);
+    let reason = block_reason(&output);
+    assert!(reason.contains("FAIL 5 changed files"), "{reason}");
+    let ls_tree = commands
+        .iter()
+        .filter(|command| command.starts_with("ls-tree "))
+        .count();
+    let cat_batch = commands
+        .iter()
+        .filter(|command| command.starts_with("cat-file --batch"))
+        .count();
+    assert_eq!(ls_tree, 1, "{commands:#?}");
+    // One for base configs (`--follow-symlinks`) and one for all 5 base blobs.
+    assert_eq!(cat_batch, 2, "{commands:#?}");
+}
+
 /// Git's binary decision never hides a change: a `-diff` or `binary`
 /// attribute and a NUL byte still give the hunks of a source file.
 #[test]
