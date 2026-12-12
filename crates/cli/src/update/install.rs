@@ -4,8 +4,11 @@ use std::{
     env,
     ffi::OsStr,
     fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -13,10 +16,13 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Asset, Context, DOWNLOAD_TIMEOUT, DOWNLOAD_URL, from_source_message, latest, net,
+    Asset, Context, DOWNLOAD_TIMEOUT, DOWNLOAD_URL, from_source_message, latest, net, now,
 };
 
 const NPM_HINT: &str = "npm install --global @pickforge/talanton";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_VERSION_STDOUT_BYTES: u64 = 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -96,7 +102,7 @@ pub(super) fn install(context: &Context<'_>, binary: &Path, lock: &Path) -> Resu
         .flatten()
         .filter(|installed| *installed > context.current)
         .unwrap_or_else(|| context.current.clone());
-    let Some(release) = latest(context, &installed)? else {
+    let Some(release) = latest(context, &installed, now())? else {
         return Ok(Outcome::Current(installed));
     };
     let staging = Staging::new(folder)?;
@@ -129,6 +135,7 @@ impl Staging {
     fn new(dir: &Path) -> Result<Self> {
         let path = dir.join(format!(".talanton-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -262,19 +269,64 @@ fn check_runs(binary: &Path, version: &Version) -> Result<()> {
 }
 
 /// The version that a binary prints for `--version`, or `None` when it fails
-/// or prints something else.
-fn version_of(binary: &Path) -> std::io::Result<Option<Version>> {
+/// or prints something else. Both process exit and stdout collection are
+/// bounded by `PROBE_TIMEOUT` so a hung binary or leaked descendant stdout
+/// cannot stall an update.
+fn version_of(binary: &Path) -> io::Result<Option<Version>> {
+    version_of_with_timeout(binary, PROBE_TIMEOUT)
+}
+
+fn version_of_with_timeout(binary: &Path, timeout: Duration) -> io::Result<Option<Version>> {
+    let deadline = Instant::now() + timeout;
     let mut command = Command::new(binary);
-    command.arg("--version").stdin(Stdio::null());
-    let output = net::retry_busy(|| command.output())?;
-    let printed = String::from_utf8_lossy(&output.stdout);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = net::retry_busy(|| command.spawn())?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut printed = String::new();
+            let _ = stdout
+                .take(MAX_VERSION_STDOUT_BYTES)
+                .read_to_string(&mut printed);
+            let _ = tx.send(printed);
+        });
+    } else {
+        let _ = tx.send(String::new());
+    }
+    let status = wait_for_child(&mut child, deadline)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let printed = rx
+        .recv_timeout(remaining)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "version probe output timed out"))?;
     let trimmed = printed.trim();
     let version = trimmed
         .strip_prefix("talanton ")
         .or_else(|| trimmed.strip_prefix("pickcheck "))
-        .filter(|_| output.status.success())
+        .filter(|_| status.success())
         .and_then(|text| Version::parse(text).ok());
     Ok(version)
+}
+
+fn wait_for_child(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "version probe timed out",
+            ));
+        }
+        std::thread::sleep(PROBE_POLL_INTERVAL.min(remaining));
+    }
 }
 
 /// Keeps the old binary as `<binary>.prev`, then puts the new one in its
@@ -288,14 +340,14 @@ fn replace(binary: &Path, new: &Path, staging: &Path) -> Result<PathBuf> {
     Ok(previous)
 }
 
-/// The rename over the old binary is atomic, so every other `pickcheck`
+/// The rename over the old binary is atomic, so every other `talanton`
 /// process finds either the old or the new one.
 #[cfg(unix)]
-fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::Result<()> {
+fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> io::Result<()> {
     keep_access(binary, new)?;
     let kept = staging.join("previous");
     if fs::hard_link(binary, &kept).is_err() {
-        fs::copy(binary, &kept)?;
+        copy_without_special_bits(binary, &kept)?;
     }
     fs::rename(&kept, previous)?;
     fs::rename(new, binary)?;
@@ -306,12 +358,22 @@ fn swap(binary: &Path, new: &Path, previous: &Path, staging: &Path) -> std::io::
     Ok(())
 }
 
+/// Fallback when hard-linking the backup fails: copies the binary and strips
+/// setuid/setgid bits so the user-owned `.prev` copy never retains them.
+#[cfg(unix)]
+fn copy_without_special_bits(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::copy(src, dst)?;
+    let mode = fs::metadata(src)?.permissions().mode() & 0o777;
+    fs::set_permissions(dst, fs::Permissions::from_mode(mode))
+}
+
 /// Gives the new binary the owner, the group, and the permission bits of the
 /// old one, such as `root:staff` with 0750. When the owner or the group cannot
 /// be set, the mode stays at the 0755 of a fresh install: the old mode with
 /// another group could lock out the people who ran the old binary.
 #[cfg(unix)]
-fn keep_access(binary: &Path, new: &Path) -> std::io::Result<()> {
+fn keep_access(binary: &Path, new: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
     let old = fs::metadata(binary)?;
     if chown(new, Some(old.uid()), Some(old.gid())).is_ok() {
@@ -323,19 +385,59 @@ fn keep_access(binary: &Path, new: &Path) -> std::io::Result<()> {
 
 /// Windows refuses to overwrite a program that runs, but lets it be renamed.
 #[cfg(not(unix))]
-fn swap(binary: &Path, new: &Path, previous: &Path, _staging: &Path) -> std::io::Result<()> {
-    fs::rename(binary, previous)?;
+fn swap(binary: &Path, new: &Path, previous: &Path, _staging: &Path) -> io::Result<()> {
+    swap_with_rollback(binary, new, previous, 20, Duration::from_millis(100))
+}
+
+#[cfg(any(not(unix), test))]
+fn earlier_backup_path(previous: &Path) -> PathBuf {
+    let mut path = previous.as_os_str().to_owned();
+    path.push(".bak");
+    PathBuf::from(path)
+}
+
+/// Renames `binary` to `previous`, then `new` to `binary` with retries. Any
+/// earlier `previous` file is stashed beside `previous` (outside `staging`) so
+/// it is never deleted by staging cleanup if rollback itself fails.
+#[cfg(any(not(unix), test))]
+fn swap_with_rollback(
+    binary: &Path,
+    new: &Path,
+    previous: &Path,
+    retries: usize,
+    delay: Duration,
+) -> io::Result<()> {
+    let earlier = earlier_backup_path(previous);
+    let had_earlier = if previous.exists() {
+        fs::rename(previous, &earlier)?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = fs::rename(binary, previous) {
+        if had_earlier {
+            let _ = fs::rename(&earlier, previous);
+        }
+        return Err(error);
+    }
     // A virus scanner can hold the new file for a moment after it ran once.
     let mut tries = 0;
     loop {
         match fs::rename(new, binary) {
-            Ok(()) => return Ok(()),
-            Err(_) if tries < 20 => {
+            Ok(()) => {
+                if had_earlier {
+                    let _ = fs::remove_file(&earlier);
+                }
+                return Ok(());
+            }
+            Err(_) if tries < retries => {
                 tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(delay);
             }
             Err(error) => {
-                let _ = fs::rename(previous, binary);
+                if fs::rename(previous, binary).is_ok() && had_earlier {
+                    let _ = fs::rename(&earlier, previous);
+                }
                 return Err(error);
             }
         }

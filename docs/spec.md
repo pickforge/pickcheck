@@ -1596,36 +1596,48 @@ A release is described by `update.json`, an asset of the GitHub release:
 ```json
 {
   "version": "0.6.0",
+  "expires": 1799999999,
   "assets": {
-    "pickcheck-x86_64-unknown-linux-gnu.tar.xz": { "size": 3141592, "sha256": "…" }
+    "pickforge-talanton-x86_64-unknown-linux-gnu.tar.xz": { "size": 3141592, "sha256": "…" }
   }
 }
 ```
 
-The release workflow writes it with `scripts/update-manifest.sh` and signs it
-with minisign (Ed25519, prehashed) as `update.json.minisig`. The public key is
-a constant of the binary. The secret key exists only as a secret of the release
-workflow, which uses it on a version tag.
+The release workflow writes it with `scripts/update-manifest.sh` (setting
+`expires` to 90 days ahead by default) and signs it with minisign (Ed25519,
+prehashed) as `update.json.minisig`. The public key is a constant of the
+binary. The secret key exists only as a secret of the release and manifest
+refresh workflows (`.github/workflows/refresh-update-manifest.yml` re-signs
+the latest release's `update.json` monthly before `expires` lapses).
 
-`pickcheck update`:
+`talanton update`:
 
 1. Reads `update.json` of the latest published release. Drafts and prereleases
    are not the latest release.
-2. Stops with `pickcheck <version> is up to date` unless the manifest names a
+2. Fetches `update.json.minisig` for the manifest's `v<version>` tag, checks the
+   Ed25519 signature over the exact manifest bytes against the built-in public
+   key, and requires a valid `expires` timestamp with `now <= expires`. Missing
+   or expired manifests are rejected even when `version <= current`, closing
+   freeze attacks where an attacker replays an old signed manifest to hide a
+   newer release.
+3. Stops with `talanton <version> is up to date` unless the manifest names a
    stable version that is strictly newer by SemVer precedence. An equal, older,
    or prerelease version is never installed.
-3. Reads `update.json.minisig` of the release that the manifest names, by its
-   `v<version>` tag, and checks the signature of the exact manifest bytes
-   against the built-in key. Without a valid signature nothing is downloaded.
 4. Downloads the archive of its own target from that release and checks its
    size and SHA-256 against the manifest.
 5. Unpacks the archive into a private folder next to the binary, without the
-   file owner that the archive names, and runs the new binary with `--version`. It must exit 0 and print `pickcheck <version>`.
+   file owner that the archive names, and runs the new binary with `--version`
+   (bounded by a 5-second timeout covering both process exit and stdout
+   collection). It must exit 0 and print `talanton <version>` (or
+   `pickcheck <version>` during the compatibility transition).
 6. Renames the new binary over the old one and keeps the old one next to it as
-   `pickcheck.prev` (`pickcheck.exe.prev` on Windows). On Unix the rename is
-   atomic, and the new binary keeps the owner, the group, and the permission
-   bits of the old one. Setuid and setgid bits are never kept. When the owner
-   or the group cannot be kept, the mode is 0755.
+   `talanton.prev` (`talanton.exe.prev` on Windows). On Unix the rename is
+   atomic, the new binary keeps the owner, the group, and the permission
+   bits of the old one, and both the new binary and any copy-fallback `.prev`
+   strip setuid and setgid bits. When the owner or the group cannot be kept,
+   the mode is 0755. On Windows, an earlier `.prev` is stashed beside `.prev`
+   (outside the temporary staging directory) before the swap so a rollback
+   restores both binaries and never deletes the backup if rollback itself fails.
 
 It prints `updated pickcheck <old> to <new>; the previous binary is <path>`.
 For a binary inside an npm package it adds one `note:` line, see Limits.
@@ -1656,6 +1668,19 @@ Limits:
 - A binary inside an npm package is replaced like any other, and the command
   says so in a `note:` line. A reinstall of the package restores the version
   that the package pins, so a pinned npm version still pins the gate in CI.
+- On Unix, POSIX extended ACLs on the old binary are not preserved across
+  atomic replacement (accepted platform limitation to keep the binary static
+  and free of native ACL library dependencies).
+- Standalone native installers (`scripts/install.sh` for Linux/macOS in POSIX
+  `sh` and `scripts/install.ps1` for Windows PowerShell) install both `talanton`
+  and the `pickcheck` compatibility alias into a user-writable directory without
+  Node.js or `sudo`. They require an unexpired `expires` timestamp on `latest`
+  installs (and exact version match on pinned `--version` / `-Version`
+  installs), verify archive byte size and SHA-256 unconditionally, and verify
+  `update.json.minisig` against the embedded public key whenever `minisign` is
+  on `PATH` (or fail closed under `--require-signature` / `-RequireSignature`;
+  stock Linux/macOS/Windows images do not preinstall `minisign`, while
+  subsequent `talanton update` runs verify Ed25519 natively inside the binary).
 
 Notice. After `check`, `explain`, `tests`, and `init` exit without an error, a
 release build looks for a newer release at most once in 24 hours, with a
@@ -1669,8 +1694,10 @@ note: pickcheck 0.6.0 is available (this is 0.5.0); run 'pickcheck update'
 Stdout and the exit code never change, and a failed lookup is silent. With
 `--format json` or `--format sarif` the lookup still runs, but the line waits
 for a later run with text output. Commands that run at the same time share one lookup and one
-line: the lookup holds a lock on `update-check.lock` in the state directory,
-and a command that does not get it does nothing. `pickcheck update --check`
+line: the lookup holds a lock on `update-check.lock` in the state directory. A
+quiet command (`--format json` or `--format sarif`) that does not get the lock
+does nothing; a text command waits briefly (up to 500 ms) for the concurrent
+lookup to finish so its notice is not delayed to the next run. `talanton update --check`
 counts as a lookup and as the notice of that day. There is no lookup and no
 line:
 
