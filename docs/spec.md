@@ -537,7 +537,10 @@ pickcheck --version
 ### `check`
 
 - With `paths`: check those files/directories (directories recurse, honoring
-  `.gitignore` and config `ignore`).
+  only `.gitignore` files inside the Git repository and config `ignore` globs;
+  global Git ignore files such as `core.excludesFile`, `.git/info/exclude`,
+  `.ignore` files, and ignore files above the repository root never hide
+  files).
 - With `--changed`: only functions touched by the working-tree diff against `HEAD`
   (staged + unstaged) plus untracked files in full. Paths are resolved against
   the repository root (`git rev-parse --show-toplevel`), so the result is the same
