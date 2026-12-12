@@ -327,6 +327,16 @@ Kotlin:
 | sequence | `conjunction_expression` (`&&`), `disjunction_expression` (`\|\|`), `elvis_expression` (`?:`) |
 | guard, adds 0 | `guard_condition` inside `when_entry` |
 
+Swift:
+
+| Rule | Node kinds |
+|---|---|
+| structural | `if_statement`, `guard_statement` (`if`), `for_statement`, `while_statement`, `repeat_while_statement` (`do`), `switch_statement`, `catch_block`, `ternary_expression` |
+| header | `condition` of `if_statement`, `guard_statement`, `while_statement`, `repeat_while_statement`, `ternary_expression`; `item`, `collection`, and `where_clause` of `for_statement`; `expr` of `switch_statement`; `error` and `where_clause` of `catch_block` |
+| else if / else | `if_statement` after the `else` child of an `if_statement` / any other branch (or empty `else {}`) there |
+| labeled jump | `control_transfer_statement` with `break` or `continue` and a `result` label (`return` and `throw` add 0) |
+| sequence | `conjunction_expression` (`&&`), `disjunction_expression` (`\|\|`), `nil_coalescing_expression` (`??`) |
+
 Svelte `<template>`. Block structure is scored from the Svelte grammar,
 independently of the script rules:
 
@@ -417,13 +427,15 @@ considered and dropped: at 40 it would fail only two functions that pass
 Functions are: function declarations, methods, constructors, getters/setters,
 arrow functions, closures/lambdas, Python `def`/`async def`, Rust `fn` and
 closures, Go `func` and function literals, Dart functions/methods/closures,
-Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas.
+Shell function definitions, Kotlin functions/methods/constructors/initializers/getters/setters/lambdas,
+Swift functions/methods/initializers/deinitializers/computed properties/accessors/observers/closures.
 
 Names:
 
 - named function/method → `name`; methods → `Type.name` when the type is known.
   The type is the enclosing class, Dart mixin, extension, or extension type,
-  Python class, Rust `impl` target, Go receiver, or Kotlin class/object/companion object
+  Python class, Rust `impl` target, Go receiver, Kotlin class/object/companion object,
+  or Swift class/struct/enum/actor/extension/protocol
 - anonymous assigned to a binding → the binding name (`const handler = () => …` → `handler`; `foo: () => …` → `foo`)
 - anonymous otherwise → `<anonymous>`
 - Svelte template → `{#if}`, `{#each}`, `{#await}`, `{#snippet name}`, and the
@@ -447,6 +459,7 @@ are included in the parent's `lines`.
 | Go | `.go` | tree-sitter-go |
 | Shell | `.sh .bash` | tree-sitter-bash |
 | Kotlin | `.kt .kts` | tree-sitter-kotlin-sg |
+| Swift | `.swift` | tree-sitter-swift |
 
 Anything else → `UNVERIFIED`. Grammar versions are pinned in `Cargo.toml`;
 `doctor --coverage` (below) reports node kinds that look like control flow but are
@@ -569,6 +582,21 @@ not classified, so a grammar upgrade that introduces new syntax is visible.
   conditional expressions in other languages. Default parameter values are
   excluded from the function body walk. Labeled `break@label` and
   `continue@label` add 1 to `cognitive`; labeled `return@label` adds 0.
+- Swift: measures `function_declaration`, concrete `init_declaration`,
+  `deinit_declaration`, shorthand `subscript_declaration`, shorthand
+  `computed_property`, `computed_getter`, `computed_setter`, `computed_modify`,
+  `willset_clause`, `didset_clause`, and `lambda_literal` units; protocol
+  requirements and bodyless accessors are skipped. `guard_statement` counts as
+  an `if` (single structural increment, no extra `else` charge) and opens
+  depth. `switch_entry` counts for `complexity` when it carries a
+  `switch_pattern` (`default` and `fallthrough` add 0). `do_statement` opens
+  depth only when it has a `catch_block` (bare `do { ... }` blocks add 0 depth
+  and 0 cognitive). Single-element unnamed `tuple_expression` nodes act as
+  parenthesised grouping for `bool_ops` and `cognitive`, while `if_statement`
+  and `switch_statement` expressions break outer `bool_ops` chains. Default
+  parameter values, optional chaining `?.`, and force unwraps `!` are not
+  counted; comma-separated `if`/`guard` condition clauses share one `if`
+  decision while any `&&`/`||`/`??` inside them still counts.
 
 ## CLI
 
@@ -726,7 +754,7 @@ DETAILS pickcheck check --changed --verbose <file>
   Baseline).
 - `UNVERIFIED` is emitted for a file that is explicitly named on the command
   line, or that has a known source-code extension with no grammar (`.java
-  .c .cc .cpp .h .hpp .cs .swift .rb .php .scala .lua .zig .m .mm .ex .exs .hs
+  .c .cc .cpp .h .hpp .cs .rb .php .scala .lua .zig .m .mm .ex .exs .hs
   .clj .pl .r`), or that cannot be decoded as UTF-8, or that has a
   unit the scan left out. Non-source files found while walking a directory
   (`.md`, `.json`, `.toml`, images, …) are skipped silently. A file that cannot
@@ -1595,7 +1623,7 @@ over the same range, which lists deletions, pure renames, and empty files that
 have no hunks, and never quotes a path.
 
 `languages.<name>.limits` overrides limits for one language (`javascript`,
-`typescript`, `svelte`, `dart`, `rust`, `python`, `go`, `shell`, `kotlin`). Unknown keys → exit 2
+`typescript`, `svelte`, `dart`, `rust`, `python`, `go`, `shell`, `kotlin`, `swift`). Unknown keys → exit 2
 with the key named. A value of the wrong type → exit 2 naming the key and the
 config file. Any limit, global or per language, accepts `null` to turn
 that check off; a later layer can turn it back on with a number, and a language
@@ -1624,7 +1652,7 @@ Reference numbers are derived once from the reference tool and recorded in the
 fixture's `expected.json` under `reference` with the tool name and version:
 ESLint or Oxlint `complexity` for JS/TS/TSX and Svelte scripts (the same rule
 implementation; either is accepted, record which), `radon` for Python, `gocyclo`
-for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, and
+for Go, `lizard` for Rust, hand-derived with a per-line comment for Dart, Shell, Kotlin, Swift, and
 Svelte templates. Every function in `expected.json` has a reference entry; when
 the reference tool does not report a function (nested or anonymous), the entry
 is marked `hand_derived` with its derivation. A

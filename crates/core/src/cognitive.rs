@@ -11,7 +11,7 @@ use tree_sitter::Node;
 use crate::{
     language::{
         Language, ParsedExpression, Wrapper, exceeds_depth_limit, is_dart_handler, is_function,
-        is_nested_function, node_text, parse_tree, visit_unit_parts,
+        is_grouping_parens, is_nested_function, node_text, parse_tree, visit_unit_parts,
     },
     languages::{JumpLabel, LanguageDef, UnfieldedHeader},
 };
@@ -79,6 +79,9 @@ const HEADER_FIELDS: &[&str] = &[
     "alias",
     "parameter",
     "variable",
+    "item",
+    "collection",
+    "expr",
 ];
 
 /// Each variant carries the construct label `explain` prints; a sequence
@@ -186,7 +189,7 @@ impl Walk<'_, '_> {
                 self.visit_children(node, level, None);
             }
             None => {
-                let next_sequence = if node.kind() == "parenthesized_expression" {
+                let next_sequence = if is_grouping_parens(node) {
                     sequence
                 } else {
                     None
@@ -264,6 +267,9 @@ impl Walk<'_, '_> {
         if self.language.def().cognitive_then_if {
             return self.visit_then_if(node, level);
         }
+        if self.language.def().cognitive_else_node_if {
+            return self.visit_else_node_if(node, level);
+        }
         let mut else_charged = false;
         let mut cursor = node.walk();
         for (index, child) in node.children(&mut cursor).enumerate() {
@@ -303,6 +309,34 @@ impl Walk<'_, '_> {
                 }
                 _ => self.visit(child, Some(node), level + usize::from(seen_then), None),
             }
+        }
+    }
+
+    fn visit_else_node_if(&mut self, node: Node<'_>, level: usize) {
+        let mut else_node = None;
+        let mut cursor = node.walk();
+        for (index, child) in node.children(&mut cursor).enumerate() {
+            if !child.is_named() || child.is_extra() {
+                continue;
+            }
+            if child.kind() == "else" {
+                else_node = Some(child);
+            } else if node.field_name_for_child(index as u32) == Some("condition") {
+                self.visit(child, Some(node), level, None);
+            } else if let Some(else_kw) = else_node.take() {
+                if child.kind() == node.kind() {
+                    self.add(else_kw, 1, "else if", None);
+                    self.visit_else_node_if(child, level);
+                } else {
+                    self.add(else_kw, 1, "else", None);
+                    self.visit(child, Some(node), level + 1, None);
+                }
+            } else {
+                self.visit(child, Some(node), level + 1, None);
+            }
+        }
+        if let Some(else_kw) = else_node {
+            self.add(else_kw, 1, "else", None);
         }
     }
 
@@ -410,6 +444,16 @@ fn classify_special_kind(
                     };
                     Kind::Flat(construct)
                 }),
+            JumpLabel::ResultBreakContinue => node.child_by_field_name("result").and_then(|_| {
+                anonymous_child(node, &["break", "continue"]).map(|tok| {
+                    let construct = if tok.kind() == "break" {
+                        "labeled break"
+                    } else {
+                        "labeled continue"
+                    };
+                    Kind::Flat(construct)
+                })
+            }),
         };
     }
     classify_sequence_kind(def, node, source)

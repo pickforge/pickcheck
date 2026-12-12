@@ -16,6 +16,12 @@
   `when` arms (including Kotlin 2.1 guards, excluding `else`), `try`/`catch`,
   labeled `break@`/`continue@`, and `&&`/`||`/`?:` (Elvis) sequences, with
   `languages.kotlin.limits` overrides (#55).
+- Added Swift (`.swift`) language support using `tree-sitter-swift` 0.7.4,
+  covering functions, methods, `init`/`deinit`, computed properties/accessors,
+  `willSet`/`didSet` observers, closures, `if`/`else if`/`else`, `guard`,
+  `for`/`while`/`repeat-while`, `switch` cases (excluding `default`),
+  `do`/`catch`, ternaries, labeled `break`/`continue`, and `&&`/`||`/`??`
+  sequences, with `languages.swift.limits` overrides (#55).
 
 ## Validation
 

@@ -176,6 +176,15 @@ fn a_sequence_sits_at_its_operator() {
             (4, 11, "sequence ||"),
         ]
     );
+    let swift = "func f(a: Bool?, b: Bool, c: Bool) -> Bool {\n    return (a ??\n        b) &&\n        c || false\n}\n";
+    assert_eq!(
+        positions(Language::Swift, swift),
+        [
+            (2, 15, "sequence ??"),
+            (3, 12, "sequence &&"),
+            (4, 11, "sequence ||"),
+        ]
+    );
 }
 
 #[test]
@@ -214,5 +223,10 @@ fn an_else_sits_at_its_keyword() {
     assert_eq!(
         positions(Language::Kotlin, kotlin),
         [(2, 12, "if"), (4, 7, "else if"), (6, 7, "else")]
+    );
+    let swift = "func f(a: Bool, b: Bool) -> Int {\n    if a {\n        return 1\n    } else if b {\n        return 2\n    } else {\n        return 3\n    }\n}\n";
+    assert_eq!(
+        positions(Language::Swift, swift),
+        [(2, 5, "if"), (4, 7, "else if"), (6, 7, "else")]
     );
 }

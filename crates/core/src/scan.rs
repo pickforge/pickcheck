@@ -32,8 +32,8 @@ use crate::{
 pub const CONFIG_CHANGED_NOTE: &str = ".pickcheck.json changed in this diff";
 
 const UNVERIFIED_SOURCE_EXTENSIONS: &[&str] = &[
-    "java", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "rb", "php", "scala", "lua", "zig", "m",
-    "mm", "ex", "exs", "hs", "clj", "pl", "r",
+    "java", "c", "cc", "cpp", "h", "hpp", "cs", "rb", "php", "scala", "lua", "zig", "m", "mm",
+    "ex", "exs", "hs", "clj", "pl", "r",
 ];
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
