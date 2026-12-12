@@ -1448,7 +1448,7 @@ fn base_limits_are_null_where_a_check_does_not_apply() {
             .unwrap_or_else(|| panic!("no {function} in {report}"))["limits"]
             .clone()
     };
-    let test_file = limits(&native("tests/a.js"), "t");
+    let test_file = limits("tests/a.js", "t");
     assert_eq!(test_file["lines"], serde_json::Value::Null);
     assert_eq!(test_file["depth"], 0);
     let template = limits("c.svelte", "{#if}");
@@ -1947,4 +1947,67 @@ fn directory_scan_closes_readdir_handles_before_descending() {
     );
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(parsed["checked"], 1, "{parsed}");
+}
+
+#[test]
+fn json_reports_use_forward_slashes_for_check_changed_and_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let nested = root.join("sub").join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("base.js"), "function ok() { return 1; }\n").unwrap();
+    init_repo(root);
+    commit_all(root, "initial");
+    git(root, &["checkout", "-qb", "feature"]);
+
+    fs::write(nested.join("bad.js"), complex_function()).unwrap();
+    fs::write(nested.join("Foo.kt"), "fun foo() {}\n").unwrap();
+
+    for args in [
+        vec!["check", "--format", "json", "."],
+        vec!["check", "--changed", "--format", "json"],
+        vec!["check", "--base", "main", "--format", "json"],
+    ] {
+        let output = command_output(root, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let violations = report["violations"].as_array().unwrap();
+        assert!(!violations.is_empty(), "args={args:?} report={report}");
+        for item in violations {
+            assert_eq!(item["file"], "sub/nested/bad.js", "args={args:?} {item}");
+        }
+        let unverified = report["unverified"].as_array().unwrap();
+        assert_eq!(unverified.len(), 1, "args={args:?} report={report}");
+        assert_eq!(
+            unverified[0]["file"], "sub/nested/Foo.kt",
+            "args={args:?} {unverified:?}"
+        );
+    }
+
+    // Text output keeps native OS separators.
+    let text_output = command_output(root, &["check", "."]);
+    assert_eq!(text_output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&text_output.stdout).contains(&native("sub/nested/bad.js")),
+        "stdout={}",
+        String::from_utf8_lossy(&text_output.stdout)
+    );
+
+    // `explain --format json` and `tests --format json` also use `/` on every OS.
+    let native_file = native("sub/nested/bad.js");
+    let explain = command_output(root, &["explain", "--format", "json", &native_file]);
+    assert_eq!(explain.status.code(), Some(0));
+    let explain_json: serde_json::Value = serde_json::from_slice(&explain.stdout).unwrap();
+    assert_eq!(explain_json["file"], "sub/nested/bad.js");
+
+    let native_dir = native("sub/nested");
+    let tests = command_output(root, &["tests", "--format", "json", &native_dir]);
+    assert_eq!(tests.status.code(), Some(0));
+    let tests_json: serde_json::Value = serde_json::from_slice(&tests.stdout).unwrap();
+    assert_eq!(tests_json["scope"], "sub/nested");
 }

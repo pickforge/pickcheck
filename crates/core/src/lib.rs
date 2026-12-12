@@ -30,5 +30,5 @@ pub use language::{
 pub use metric::Metric;
 pub use scan::{
     Baseline, CONFIG_CHANGED_NOTE, FileLimits, ScanOptions, ScanResult, Unverified, Violation,
-    config_changed, resolve_path, scan,
+    config_changed, resolve_path, scan, serialize_slash_path, slash_path_lossy,
 };

@@ -8,6 +8,7 @@
 - A release binary tells you at most once a day that a newer release exists. It never installs one on its own. Hooks and CI stay offline, and `PICKCHECK_NO_UPDATE_CHECK=1` stops the check (#84).
 - Releases now carry `update.json` and its minisign signature (#84).
 - Directory scans (`pickcheck check <dir>` and `pickcheck tests`) now honor only `.gitignore` files inside the repository plus config `ignore` globs, ignoring the user's global Git ignore (`core.excludesFile`), `.git/info/exclude`, `.ignore` files, and ignore files above the repository root; scans may report files that local outside ignore files previously hid (#67).
+- Machine-readable JSON output (`check --format json`, `explain --format json`, `tests --format json`) now always uses `/` separators for path fields (`file`, `scope`) on Windows, matching Linux, macOS, and Git paths; text reports keep native OS separators (#64).
 
 ## Validation
 
