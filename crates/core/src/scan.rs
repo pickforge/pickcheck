@@ -3,6 +3,11 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use anyhow::{Context, Result};
@@ -14,8 +19,9 @@ use crate::{
     BaseBlob, ChangedFiles, CommitConfigs, Config, FunctionMetrics, Language, Limits, LineRange,
     Metric, ParsedSource,
     baseline::{self, MetricValues, Pairing, Status, UnitChange},
-    config::ConfigCache,
+    config::{ConfigCache, ResolvedConfig},
     diff::{physical, repository_root},
+    language::MEASUREMENT_STACK,
     load_config, parse_source,
 };
 
@@ -138,8 +144,18 @@ pub fn scan(options: &ScanOptions<'_>) -> Result<ScanResult> {
     } else if options.changed.is_some_and(config_changed) {
         result.notes.push(CONFIG_CHANGED_NOTE.to_owned());
     }
+    let mut work = Vec::new();
     for file in files {
-        scan_file(&file, &match_base, options, &mut configs, &mut result)?;
+        prepare_file(&file, &match_base, options, &mut configs, &mut result, &mut work)?;
+    }
+    for part in run_parallel(&work, Some(MEASUREMENT_STACK), |item| {
+        measure_file(item, options)
+    })? {
+        result.checked += part.checked;
+        result.violations.extend(part.violations);
+        result.unverified.extend(part.unverified);
+        result.notes.extend(part.notes);
+        result.functions.extend(part.functions);
     }
     result
         .violations
@@ -297,12 +313,21 @@ pub(crate) fn collect_files(
     Ok(files)
 }
 
-fn scan_file(
+struct PreparedFile {
+    path: PathBuf,
+    display: PathBuf,
+    matched_path: PathBuf,
+    language: Language,
+    resolved: Arc<ResolvedConfig>,
+}
+
+fn prepare_file(
     file: &ScanFile,
     match_base: &Path,
     options: &ScanOptions<'_>,
     configs: &mut ConfigCache<'_>,
     result: &mut ScanResult,
+    work: &mut Vec<PreparedFile>,
 ) -> Result<()> {
     let display = relative(options.cwd, &file.path);
     let matched_path = relative(match_base, &file.path);
@@ -319,36 +344,48 @@ fn scan_file(
         }
         return Ok(());
     };
+    work.push(PreparedFile {
+        path: file.path.clone(),
+        display,
+        matched_path,
+        language,
+        resolved,
+    });
+    Ok(())
+}
+
+fn measure_file(file: &PreparedFile, options: &ScanOptions<'_>) -> Result<ScanResult> {
+    let mut result = ScanResult::default();
     let source = match fs::read_to_string(&file.path) {
         Ok(source) => source,
         Err(error) => {
             result.unverified.push(Unverified {
-                file: display,
+                file: file.display.clone(),
                 reason: read_reason(&error),
             });
-            return Ok(());
+            return Ok(result);
         }
     };
-    let parsed = parse_source(language, &source)?;
+    let parsed = parse_source(file.language, &source)?;
     if let Some(reason) = parsed.reason() {
         result.unverified.push(Unverified {
-            file: display.clone(),
+            file: file.display.clone(),
             reason,
         });
     }
     let context = FileContext {
-        display: &display,
-        matched: &matched_path,
-        language,
-        config: &resolved.config,
-        test_file: resolved.tests.is_match(&matched_path),
+        display: &file.display,
+        matched: &file.matched_path,
+        language: file.language,
+        config: &file.resolved.config,
+        test_file: file.resolved.tests.is_match(&file.matched_path),
     };
-    let spans = changed_spans(&matched_path, options.changed);
+    let spans = changed_spans(&file.matched_path, options.changed);
     let compared = options.changed.filter(|changed| changed.base.is_some());
     let measure_untouched =
         spans.is_some() && compared.is_some_and(|changed| changed.measure_untouched);
     let first = result.violations.len();
-    let measured = measure_units(&context, &parsed, spans, measure_untouched, result);
+    let measured = measure_units(&context, &parsed, spans, measure_untouched, &mut result);
     if let Some(changed) = compared
         && !measured.units_of.is_empty()
     {
@@ -358,12 +395,91 @@ fn scan_file(
             measured: &measured,
             hunks: spans.filter(|_| measure_untouched).unwrap_or_default(),
         };
-        compare_with_base(changed, &context, &current, result)?;
+        compare_with_base(changed, &context, &current, &mut result)?;
     }
     if measure_untouched {
-        keep_untouched_changes(result, first, &measured, &context, &parsed);
+        keep_untouched_changes(&mut result, first, &measured, &context, &parsed);
     }
-    Ok(())
+    Ok(result)
+}
+
+/// Runs `work` over `items` across up to `available_parallelism()` threads and
+/// returns outputs in the input order. Single-item inputs run inline with no
+/// thread spawn; helper threads receive `stack_size` when specified.
+pub(crate) fn run_parallel<T, O, F>(
+    items: &[T],
+    stack_size: Option<usize>,
+    work: F,
+) -> Result<Vec<O>>
+where
+    T: Sync,
+    O: Send,
+    F: Fn(&T) -> Result<O> + Sync,
+{
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(items.len());
+    if workers <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut chunks = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers - 1);
+        for _ in 1..workers {
+            let mut builder = thread::Builder::new().name("pickcheck-worker".to_owned());
+            if let Some(size) = stack_size {
+                builder = builder.stack_size(size);
+            }
+            if let Ok(handle) =
+                builder.spawn_scoped(scope, || drain_work(items, &next, &failed, &work))
+            {
+                handles.push(handle);
+            }
+        }
+        let mut chunks = Vec::with_capacity(handles.len() + 1);
+        chunks.push(drain_work(items, &next, &failed, &work));
+        for handle in handles {
+            chunks.push(
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        chunks
+    });
+    let mut ordered = Vec::with_capacity(items.len());
+    for chunk in &mut chunks {
+        ordered.append(chunk);
+    }
+    ordered.sort_by_key(|(index, _)| *index);
+    ordered.into_iter().map(|(_, outcome)| outcome).collect()
+}
+
+fn drain_work<T, O, F>(
+    items: &[T],
+    next: &AtomicUsize,
+    failed: &AtomicBool,
+    work: &F,
+) -> Vec<(usize, Result<O>)>
+where
+    F: Fn(&T) -> Result<O>,
+{
+    let mut local = Vec::new();
+    while !failed.load(Ordering::Relaxed) {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        if index >= items.len() {
+            break;
+        }
+        let outcome = work(&items[index]);
+        if outcome.is_err() {
+            failed.store(true, Ordering::Relaxed);
+            local.push((index, outcome));
+            break;
+        }
+        local.push((index, outcome));
+    }
+    local
 }
 
 /// The units that a scan measured in one file.
@@ -749,6 +865,25 @@ fn read_reason(error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_parallel_preserves_order_and_propagates_errors() {
+        let items: Vec<usize> = (0..64).collect();
+        let doubled = run_parallel(&items, None, |value| Ok(value * 2)).unwrap();
+        assert_eq!(doubled, (0..64).map(|value| value * 2).collect::<Vec<_>>());
+
+        let single = run_parallel(&[7usize], None, |value| Ok(value + 1)).unwrap();
+        assert_eq!(single, [8]);
+
+        let error = run_parallel(&items, None, |value| {
+            if *value == 13 {
+                anyhow::bail!("boom at 13");
+            }
+            Ok(*value)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("boom at 13"));
+    }
 
     #[test]
     fn a_path_under_a_missing_directory_is_normalized_lexically() {
