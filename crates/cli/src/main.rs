@@ -183,16 +183,39 @@ enum Harness {
     Grok,
 }
 
+impl Command {
+    /// True when the command produces machine-readable output (hooks, JSON, or
+    /// SARIF) and must emit zero ANSI escapes on both stdout and stderr.
+    fn uses_structured_output(&self) -> bool {
+        matches!(
+            self,
+            Self::Hook { .. }
+                | Self::Check {
+                    format: CheckFormat::Json | CheckFormat::Sarif,
+                    ..
+                }
+                | Self::Explain {
+                    format: Format::Json,
+                    ..
+                }
+                | Self::Tests {
+                    format: Format::Json,
+                    ..
+                }
+        )
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let is_hook = matches!(cli.command, Command::Hook { .. });
-    let stderr_palette = if is_hook {
+    let structured = cli.command.uses_structured_output();
+    let stderr_palette = if structured {
         style::Palette::PLAIN
     } else {
         style::Palette::stderr(cli.color)
     };
     let notice = cli.command.update_notice();
-    let outcome = on_measurement_stack(|| run(cli))
+    let outcome = on_measurement_stack(|| run(cli, structured))
         .context("cannot start the measurement thread")
         .and_then(|outcome| outcome);
     match outcome {
@@ -220,9 +243,15 @@ struct CheckRequest<'a> {
     stderr_palette: style::Palette,
 }
 
-fn run(cli: Cli) -> Result<u8> {
-    let stdout_palette = style::Palette::stdout(cli.color);
-    let stderr_palette = style::Palette::stderr(cli.color);
+fn run(cli: Cli, structured: bool) -> Result<u8> {
+    let (stdout_palette, stderr_palette) = if structured {
+        (style::Palette::PLAIN, style::Palette::PLAIN)
+    } else {
+        (
+            style::Palette::stdout(cli.color),
+            style::Palette::stderr(cli.color),
+        )
+    };
     match cli.command {
         Command::Check {
             changed,

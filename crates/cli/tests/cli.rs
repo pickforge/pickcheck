@@ -2457,6 +2457,10 @@ fn color_never_hooks_json_and_sarif_emit_zero_ansi_escapes() {
         &["--color", "never", "check", "bad.js"][..],
         &["--color", "always", "check", "--format", "json", "bad.js"][..],
         &["--color", "always", "check", "--format", "sarif", "bad.js"][..],
+        &["--color", "always", "check", "--format", "json", "missing.js"][..],
+        &["--color", "always", "check", "--format", "sarif", "missing.js"][..],
+        &["--color", "always", "explain", "--format", "json", "missing.js"][..],
+        &["--color", "always", "tests", "--format", "json", "missing.js"][..],
     ] {
         let out = command_output(root, args);
         assert!(!String::from_utf8_lossy(&out.stdout).contains('\x1b'), "{args:?}");

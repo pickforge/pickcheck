@@ -1,8 +1,9 @@
 //! Marble and Ember (brand v3) terminal styling.
 //!
-//! Styling applies only to interactive text output when color is enabled.
-//! Hooks, JSON, SARIF, non-TTY streams, `TERM=dumb`, and `NO_COLOR` always
-//! receive plain text with zero ANSI escapes.
+//! Under the default `--color auto`, styling applies only to interactive TTY
+//! text output (non-TTY streams, `TERM=dumb`, and `NO_COLOR` stay plain).
+//! `--color always` forces ANSI styling on text output; `--color never`,
+//! hooks, JSON, and SARIF always receive plain text with zero ANSI escapes.
 
 use std::{
     env,
