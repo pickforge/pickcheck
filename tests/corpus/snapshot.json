@@ -2600,9 +2600,52 @@
             "params": 0,
             "widget_depth": 0
           }
+        },
+        "swift": {
+          "digest": "6279c0feab7c6b31",
+          "files": 6,
+          "functions": 6,
+          "histograms": {
+            "bool_ops": {
+              "0": 6
+            },
+            "cognitive": {
+              "0": 6
+            },
+            "complexity": {
+              "1": 6
+            },
+            "depth": {
+              "0": 6
+            },
+            "lines": {
+              "2": 2,
+              "3": 1,
+              "4": 1,
+              "7": 1,
+              "8": 1
+            },
+            "params": {
+              "0": 3,
+              "1": 2,
+              "2": 1
+            },
+            "widget_depth": {
+              "0": 6
+            }
+          },
+          "violations": {
+            "bool_ops": 0,
+            "cognitive": 0,
+            "complexity": 0,
+            "depth": 0,
+            "lines": 0,
+            "params": 0,
+            "widget_depth": 0
+          }
         }
       },
-      "unverified": 22
+      "unverified": 16
     },
     "gin": {
       "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",

@@ -10,6 +10,7 @@ mod python;
 mod rust;
 mod shell;
 mod svelte;
+mod swift;
 mod tsx;
 mod typescript;
 
@@ -24,6 +25,9 @@ pub(crate) enum JumpLabel {
     NamedChild(&'static str),
     /// Kotlin `jump_expression` uses anonymous `"break@"` / `"continue@"` tokens.
     BreakContinueTokens,
+    /// Swift `control_transfer_statement` uses `"break"` / `"continue"` with a
+    /// `result` field for the target label.
+    ResultBreakContinue,
 }
 
 /// How an unfielded child of a cognitive structural construct is classified as
@@ -82,6 +86,9 @@ pub(crate) struct LanguageDef {
     /// When non-empty, only named children of a parameter list with these kinds
     /// count as parameters (skipping modifiers and default value expressions).
     pub(crate) param_item_kinds: &'static [&'static str],
+    /// Direct child kind for grammars whose parameters sit directly on the
+    /// function node with no list wrapper (Swift `parameter`).
+    pub(crate) direct_param_kind: Option<&'static str>,
     pub(crate) decision_kinds: &'static [&'static str],
     /// Match/switch arm kinds that count as decisions unless they are a bare
     /// wildcard default arm.
@@ -117,6 +124,9 @@ pub(crate) struct LanguageDef {
     /// for cyclomatic complexity and `bool_ops` (Rust `let_chain`).
     pub(crate) token_chain_kinds: &'static [(&'static str, &'static str)],
     pub(crate) depth_kinds: &'static [&'static str],
+    /// `(node_kind, child_kind)` pairs that open depth only when a named child
+    /// of `child_kind` is present (Swift `do_statement` with `catch_block`).
+    pub(crate) child_kind_depth: &'static [(&'static str, &'static str)],
     pub(crate) cognitive_if_kinds: &'static [&'static str],
     pub(crate) cognitive_structural: &'static [(&'static str, &'static str)],
     pub(crate) cognitive_alternative_field: &'static [(&'static str, &'static str)],
@@ -135,6 +145,9 @@ pub(crate) struct LanguageDef {
     /// an anonymous `"then"` token and hold unfielded `elif_clause`/`else_clause`
     /// children.
     pub(crate) cognitive_then_if: bool,
+    /// Swift `if_statement` holds a named `"else"` child followed by either an
+    /// `if_statement` or `statements` (or nothing for an empty `else {}`).
+    pub(crate) cognitive_else_node_if: bool,
     /// Grammar node kinds classified by this language for `doctor --coverage`.
     pub(crate) coverage_classified: &'static [&'static str],
     /// Grammar node kinds explicitly ignored by `doctor --coverage`.
@@ -161,6 +174,7 @@ impl LanguageDef {
         multi_name_param_kinds: &[],
         param_list_kinds: &[],
         param_item_kinds: &[],
+        direct_param_kind: None,
         decision_kinds: &[],
         non_default_arm_kinds: &[],
         default_arm_wildcard: None,
@@ -174,6 +188,7 @@ impl LanguageDef {
         bool_chain_boundary_kinds: &[],
         token_chain_kinds: &[],
         depth_kinds: &[],
+        child_kind_depth: &[],
         cognitive_if_kinds: &[],
         cognitive_structural: &[],
         cognitive_alternative_field: &[],
@@ -186,13 +201,14 @@ impl LanguageDef {
         cognitive_unfielded_headers: &[],
         cognitive_multi_alternative_if: false,
         cognitive_then_if: false,
+        cognitive_else_node_if: false,
         coverage_classified: &[],
         coverage_ignored: &[],
     };
 }
 
 /// Every supported language, indexed by `Language as usize`.
-pub(crate) const COUNT: usize = 10;
+pub(crate) const COUNT: usize = 11;
 
 pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &javascript::DEF,
@@ -205,6 +221,7 @@ pub(crate) static ALL: [&LanguageDef; COUNT] = [
     &go::DEF,
     &shell::DEF,
     &kotlin::DEF,
+    &swift::DEF,
 ];
 
 pub(crate) fn by_language(language: Language) -> &'static LanguageDef {
@@ -245,7 +262,8 @@ mod tests {
                 | Language::Python
                 | Language::Go
                 | Language::Shell
-                | Language::Kotlin => true,
+                | Language::Kotlin
+                | Language::Swift => true,
             };
             assert!(matched);
             for ext in def.extensions {

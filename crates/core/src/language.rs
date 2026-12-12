@@ -21,6 +21,7 @@ pub enum Language {
     Go = 7,
     Shell = 8,
     Kotlin = 9,
+    Swift = 10,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -598,14 +599,18 @@ fn measure_node(
     score.depth = score.depth.max(next_depth);
     let child_in_bool = if is_bool {
         true
-    } else if node.kind() == "parenthesized_expression" {
+    } else if is_grouping_parens(node) {
         ctx.in_bool_chain
     } else {
         false
     };
     let is_if = matches!(node.kind(), "if_statement" | "if_expression");
     let if_alt = is_if
-        .then(|| node.child_by_field_name("alternative").map(|n| n.id()))
+        .then(|| {
+            node.child_by_field_name("alternative")
+                .or_else(|| child_after_named_kind(node, "else"))
+                .map(|n| n.id())
+        })
         .flatten();
     let is_dart_try = language.def().try_handler_block && node.kind() == "try_statement";
     let dart_try_body = is_dart_try
@@ -879,20 +884,48 @@ fn unit_name_node<'tree>(
     if !is_function(language, node.kind()) || wrapped {
         return None;
     }
-    if is_bodyless_declaration(node, language) {
+    if is_bodyless_declaration(node, parent, language) {
         return None;
     }
     Some(node)
 }
 
-fn is_bodyless_declaration(node: Node<'_>, language: Language) -> bool {
+fn is_bodyless_declaration(
+    node: Node<'_>,
+    parent: Option<Node<'_>>,
+    language: Language,
+) -> bool {
+    match node.kind() {
+        "init_declaration" => return node.child_by_field_name("body").is_none(),
+        "subscript_declaration" => {
+            return named_child_of_kinds(node, &["computed_property"])
+                .is_none_or(has_swift_accessors);
+        }
+        "computed_property" => {
+            return parent.is_some_and(|p| p.kind() == "subscript_declaration")
+                || has_swift_accessors(node);
+        }
+        _ => {}
+    }
     let Some(body_kind) = required_body_kind(language, node.kind()) else {
         return false;
     };
     if body_kind == "statements" {
-        return node.kind() == "secondary_constructor" && !has_anonymous_token(node, "{");
+        let needs_braces = matches!(
+            node.kind(),
+            "secondary_constructor" | "computed_getter" | "computed_setter" | "computed_modify"
+        );
+        return needs_braces && !has_anonymous_token(node, "{");
     }
     named_child_of_kinds(node, &[body_kind]).is_none()
+}
+
+fn has_swift_accessors(node: Node<'_>) -> bool {
+    named_child_of_kinds(
+        node,
+        &["computed_getter", "computed_setter", "computed_modify"],
+    )
+    .is_some()
 }
 
 fn has_anonymous_token(node: Node<'_>, token: &str) -> bool {
@@ -934,6 +967,37 @@ fn child_after_token<'tree>(node: Node<'tree>, token: &str) -> Option<Node<'tree
     None
 }
 
+fn child_after_named_kind<'tree>(node: Node<'tree>, kind: &str) -> Option<Node<'tree>> {
+    let mut seen = false;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.is_extra() {
+            continue;
+        }
+        if seen {
+            return Some(child);
+        }
+        seen = child.kind() == kind;
+    }
+    None
+}
+
+/// Parenthesised grouping that preserves boolean chains (`parenthesized_expression`,
+/// or a single-element unnamed Swift `tuple_expression`).
+pub(crate) fn is_grouping_parens(node: Node<'_>) -> bool {
+    if node.kind() == "parenthesized_expression" {
+        return true;
+    }
+    if node.kind() != "tuple_expression" || node.child_by_field_name("name").is_some() {
+        return false;
+    }
+    let mut cursor = node.walk();
+    let mut children = node
+        .named_children(&mut cursor)
+        .filter(|child| !child.is_extra());
+    children.next().is_some() && children.next().is_none()
+}
+
 /// Visits every measurable part of a function unit: its `body` field (or
 /// grammar-defined body child) plus any attached Shell `redirect` children on
 /// the function or its enclosing wrapper.
@@ -950,7 +1014,13 @@ pub(crate) fn visit_unit_parts<'tree>(
     }
     if let Some(body_kind) = required_body_kind(language, node.kind()) {
         if let Some(body) = named_child_of_kinds(node, &[body_kind]) {
-            visit(body);
+            if body_kind == "computed_property" {
+                if let Some(statements) = named_child_of_kinds(body, &["statements"]) {
+                    visit(statements);
+                }
+            } else {
+                visit(body);
+            }
         }
         return;
     }
@@ -1096,7 +1166,15 @@ fn is_default_arm(node: Node<'_>, wildcard_text: &str, source: &str) -> bool {
 }
 
 fn opens_depth(node: Node<'_>, language: Language) -> bool {
-    language.def().depth_kinds.contains(&node.kind())
+    let def = language.def();
+    let kind = node.kind();
+    def.depth_kinds.contains(&kind)
+        || def
+            .child_kind_depth
+            .iter()
+            .any(|(entry_kind, child_kind)| {
+                *entry_kind == kind && named_child_of_kinds(node, &[child_kind]).is_some()
+            })
 }
 
 fn function_name(
@@ -1105,6 +1183,10 @@ fn function_name(
     language: Language,
     source: &str,
 ) -> String {
+    if node.kind() == "computed_property" {
+        let name = swift_computed_name(ancestors, source);
+        return qualify_method(node, ancestors, language, name, source);
+    }
     if let Some(name) = direct_name(node, source) {
         return qualify_method(node, ancestors, language, name, source);
     }
@@ -1124,15 +1206,29 @@ fn function_name(
     "<anonymous>".to_owned()
 }
 
+fn fixed_unit_name(kind: &str) -> Option<&'static str> {
+    match kind {
+        "secondary_constructor" => Some("constructor"),
+        "anonymous_initializer" => Some("init"),
+        "deinit_declaration" => Some("deinit"),
+        "subscript_declaration" => Some("subscript"),
+        "getter" | "computed_getter" => Some("get"),
+        "setter" | "computed_setter" => Some("set"),
+        "computed_modify" => Some("modify"),
+        "willset_clause" => Some("willSet"),
+        "didset_clause" => Some("didSet"),
+        _ => None,
+    }
+}
+
 fn direct_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source str> {
+    if let Some(fixed) = fixed_unit_name(node.kind()) {
+        return Some(fixed);
+    }
     if let Some(named) = node.child_by_field_name("name") {
         return named.utf8_text(source.as_bytes()).ok();
     }
     match node.kind() {
-        "secondary_constructor" => return Some("constructor"),
-        "anonymous_initializer" => return Some("init"),
-        "getter" => return Some("get"),
-        "setter" => return Some("set"),
         "class_declaration" | "object_declaration" | "companion_object" => {
             if let Some(named) = named_child_of_kinds(node, &["type_identifier"]) {
                 return named.utf8_text(source.as_bytes()).ok();
@@ -1242,6 +1338,9 @@ fn receiver_type(node: Node<'_>, source: &str) -> Option<String> {
 
 fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String> {
     if node.kind() == "property_declaration" {
+        if let Some(name) = swift_property_binding_name(node, value, source) {
+            return Some(name);
+        }
         let assigned = child_after_token(node, "=")?;
         return (assigned.id() == value.id())
             .then(|| kotlin_property_name(node, source).map(str::to_owned))
@@ -1259,9 +1358,44 @@ fn binding_name(node: Node<'_>, value: Node<'_>, source: &str) -> Option<String>
     if assigned.id() != value.id() {
         return None;
     }
-    let name = node.child_by_field_name(name_field)?;
+    clean_binding_text(node.child_by_field_name(name_field)?, source)
+}
+
+fn clean_binding_text(name: Node<'_>, source: &str) -> Option<String> {
     let text = node_text(name, source).trim();
     (!text.is_empty() && !text.contains([' ', '\n'])).then(|| text.to_owned())
+}
+
+fn swift_property_binding_name(
+    node: Node<'_>,
+    value: Node<'_>,
+    source: &str,
+) -> Option<String> {
+    let mut last_name = None;
+    let mut cursor = node.walk();
+    for (index, child) in node.children(&mut cursor).enumerate() {
+        match node.field_name_for_child(index as u32) {
+            Some("name") => last_name = Some(child),
+            Some("value") if child.id() == value.id() => {
+                return last_name.and_then(|name| clean_binding_text(name, source));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn swift_computed_name<'source>(ancestors: &[Node<'_>], source: &'source str) -> &'source str {
+    let Some(&parent) = ancestors.last() else {
+        return "get";
+    };
+    if parent.kind() == "property_declaration"
+        && let Some(name) = parent.child_by_field_name("name")
+        && let Ok(text) = name.utf8_text(source.as_bytes())
+    {
+        return text.trim();
+    }
+    "get"
 }
 
 fn kotlin_property_name<'source>(node: Node<'_>, source: &'source str) -> Option<&'source str> {
@@ -1279,6 +1413,9 @@ fn binding_wrapper(kind: &str) -> bool {
 
 fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     let def = language.def();
+    if let Some(direct_kind) = def.direct_param_kind {
+        return swift_parameter_count(node, direct_kind);
+    }
     let params = node
         .child_by_field_name("parameters")
         .or_else(|| named_child_of_kinds(node, def.param_list_kinds))
@@ -1309,6 +1446,32 @@ fn parameter_count(node: Node<'_>, language: Language, source: &str) -> usize {
     children
         .iter()
         .filter(|child| !receiver_parameter(**child, source))
+        .count()
+}
+
+fn swift_parameter_count(node: Node<'_>, direct_kind: &str) -> usize {
+    if node.kind() == "lambda_literal" {
+        let Some(ty) = node.child_by_field_name("type") else {
+            return 0;
+        };
+        let Some(list) = named_child_of_kinds(ty, &["lambda_function_type_parameters"]) else {
+            return 0;
+        };
+        let mut cursor = list.walk();
+        return list
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "lambda_parameter")
+            .count();
+    }
+    if matches!(
+        node.kind(),
+        "computed_setter" | "willset_clause" | "didset_clause"
+    ) {
+        return usize::from(named_child_of_kinds(node, &["simple_identifier"]).is_some());
+    }
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| child.kind() == direct_kind)
         .count()
 }
 
@@ -1982,6 +2145,7 @@ mod tests {
                 "go",
                 "shell",
                 "kotlin",
+                "swift",
                 "svelte",
             ]
         );
@@ -2486,6 +2650,62 @@ fun lambdas(items: List<Pair<Int, Int>>) {
                 ("empty", 1, 0, 0, 0),
                 ("pair", 1, 0, 0, 2),
                 ("<anonymous>", 2, 1, 1, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn swift_empty_else_subscripts_and_branch_chain_boundaries() {
+        let source = r#"
+struct Grid {
+    subscript(a: Int = true ? 1 : 0, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int) -> Int {
+        return a > 0 ? a : 0
+    }
+    subscript(index: Int) -> Int {
+        get { return index }
+        set(next) { _ = next }
+    }
+}
+func emptyElse(_ a: Bool) {
+    if a {
+        print(a)
+    } else {}
+}
+func branchBreak(_ a: Bool, _ b: Bool, _ flag: Bool, _ c: Bool, _ d: Bool, _ e: Bool) -> Bool {
+    return (a && b) && (if flag { c && d } else { d && e })
+}
+func closures() {
+    let first = 0, handler = { (x: Int) in x }
+    let empty = {}
+    let labeled = (x: true && false)
+    _ = (first, handler, empty, labeled)
+}
+"#;
+        let units = parse_source(Language::Swift, source).unwrap().functions;
+        let summary: Vec<_> = units
+            .iter()
+            .map(|u| {
+                (
+                    u.function.as_str(),
+                    u.complexity,
+                    u.cognitive,
+                    u.depth,
+                    u.params,
+                    u.bool_ops,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Grid.subscript", 2, 1, 0, 7, 0),
+                ("Grid.get", 1, 0, 0, 0, 0),
+                ("Grid.set", 1, 0, 0, 1, 0),
+                ("emptyElse", 2, 2, 1, 1, 0),
+                ("branchBreak", 6, 5, 1, 6, 2),
+                ("closures", 2, 1, 0, 0, 1),
+                ("handler", 1, 0, 0, 1, 0),
+                ("empty", 1, 0, 0, 0, 0),
             ]
         );
     }

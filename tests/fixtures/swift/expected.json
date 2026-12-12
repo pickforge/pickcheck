@@ -1,0 +1,542 @@
+{
+  "reference": {
+    "tool": "hand-derived",
+    "version": "fixture comments",
+    "functions": [
+      {
+        "function": "trivial",
+        "line": 4,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; no decisions",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "atLimit",
+        "line": 9,
+        "complexity": 15,
+        "hand_derived": true,
+        "derivation": "base 1 + 14 top-level if statements",
+        "cognitive_derivation": "14 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "overComplexity",
+        "line": 29,
+        "complexity": 16,
+        "hand_derived": true,
+        "derivation": "base 1 + 15 top-level if statements",
+        "cognitive_derivation": "15 top-level ifs at nesting 0, +1 each"
+      },
+      {
+        "function": "overDepth",
+        "line": 51,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + if + for + while + inner if + catch",
+        "cognitive_derivation": "if +1; for +2; while +3; do-catch leaves nesting at 3; inner if +4; catch +4"
+      },
+      {
+        "function": "overLines",
+        "line": 70,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; straight-line code",
+        "cognitive_derivation": "straight-line code, no flow breaks"
+      },
+      {
+        "function": "overParams",
+        "line": 174,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; 7 parameters including external labels and default value",
+        "cognitive_derivation": "no flow breaks"
+      },
+      {
+        "function": "nested",
+        "line": 179,
+        "complexity": 1,
+        "hand_derived": true,
+        "derivation": "base complexity 1; nested function and bound closure are measured separately",
+        "cognitive_derivation": "nested function and closure are scored on their own"
+      },
+      {
+        "function": "inner",
+        "line": 180,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary expression",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "handler",
+        "line": 183,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary expression in bound closure",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "decisions",
+        "line": 192,
+        "complexity": 14,
+        "hand_derived": true,
+        "derivation": "base 1 + guard + if + && + else if + for + while + repeat-while + 2 non-default switch cases + ?? + catch + ternary + ||",
+        "cognitive_derivation": "guard +1; if +1, && +1, else if +1; for +1; while +1; repeat-while +1; switch +1; ?? +1; catch +1; nested ternary +2, || +1"
+      },
+      {
+        "function": "Counter.willSet",
+        "line": 236,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if inside willSet observer",
+        "cognitive_derivation": "one if at nesting 0, +1"
+      },
+      {
+        "function": "Counter.didSet",
+        "line": 241,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if inside didSet observer",
+        "cognitive_derivation": "one if at nesting 0, +1"
+      },
+      {
+        "function": "Counter.init",
+        "line": 248,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in initializer",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "Counter.deinit",
+        "line": 252,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if in deinitializer",
+        "cognitive_derivation": "one if at nesting 0, +1"
+      },
+      {
+        "function": "Counter.doubled",
+        "line": 258,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in shorthand computed property",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "Counter.get",
+        "line": 263,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in computed getter",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "Counter.set",
+        "line": 266,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary in computed setter",
+        "cognitive_derivation": "ternary at nesting 0, +1"
+      },
+      {
+        "function": "Counter.step",
+        "line": 271,
+        "complexity": 2,
+        "hand_derived": true,
+        "derivation": "base 1 + if",
+        "cognitive_derivation": "one if at nesting 0, +1"
+      },
+      {
+        "function": "Counter.reset",
+        "line": 280,
+        "complexity": 3,
+        "hand_derived": true,
+        "derivation": "base 1 + if + && in extension method",
+        "cognitive_derivation": "if +1; && +1"
+      },
+      {
+        "function": "elseIfChain",
+        "line": 288,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + if + 2 else if branches",
+        "cognitive_derivation": "if +1; two else ifs +1 each; else +1"
+      },
+      {
+        "function": "flatDispatch",
+        "line": 301,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + 5 non-default switch cases (default adds 0)",
+        "cognitive_derivation": "single switch at nesting 0, +1"
+      },
+      {
+        "function": "boolChain",
+        "line": 319,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + 3 boolean operators (&&, ||, &&)",
+        "cognitive_derivation": "outer && run +1; parenthesised || switches operator +1"
+      },
+      {
+        "function": "ternaryBreak",
+        "line": 324,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + ternary + && + ||",
+        "cognitive_derivation": "ternary +1; && in condition +1; || in true branch +1"
+      },
+      {
+        "function": "mixedSequence",
+        "line": 329,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + ?? + && + ||",
+        "cognitive_derivation": "?? +1, && +1, || +1 (each operator switches)"
+      },
+      {
+        "function": "labeledJump",
+        "line": 334,
+        "complexity": 6,
+        "hand_derived": true,
+        "derivation": "base 1 + 2 for loops + 3 ifs",
+        "cognitive_derivation": "for +1; for +2; three ifs +3 each; continue outer +1; break outer +1; unlabeled break +0"
+      },
+      {
+        "function": "negativeCases",
+        "line": 355,
+        "complexity": 4,
+        "hand_derived": true,
+        "derivation": "base 1 + ?? + 2 ternaries (default parameter values, ?., !, bare do block, comments, and strings add 0)",
+        "cognitive_derivation": "?? +1; two ternaries at nesting 0 (+1 each); bare do block adds 0 and leaves nesting at 0"
+      },
+      {
+        "function": "cognitiveAtLimit",
+        "line": 373,
+        "complexity": 10,
+        "hand_derived": true,
+        "derivation": "base 1 + 3 for loops + if + 2 else ifs + && + || + 1 non-default switch case",
+        "cognitive_derivation": "for +1, for +2, for +3; if +4, else if +1, else if +1; && +1, || +1; switch +1"
+      },
+      {
+        "function": "overCognitive",
+        "line": 397,
+        "complexity": 11,
+        "hand_derived": true,
+        "derivation": "as cognitiveAtLimit (10) plus one top-level while loop",
+        "cognitive_derivation": "as cognitiveAtLimit (15) plus top-level while +1"
+      }
+    ]
+  },
+  "functions": [
+    {
+      "function": "trivial",
+      "line": 4,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "atLimit",
+      "line": 9,
+      "complexity": 15,
+      "cognitive": 14,
+      "depth": 1,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "overComplexity",
+      "line": 29,
+      "complexity": 16,
+      "cognitive": 15,
+      "depth": 1,
+      "lines": 19,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "overDepth",
+      "line": 51,
+      "complexity": 6,
+      "cognitive": 14,
+      "depth": 5,
+      "lines": 17,
+      "params": 2,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "overLines",
+      "line": 70,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 102,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "overParams",
+      "line": 174,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 3,
+      "params": 7,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "nested",
+      "line": 179,
+      "complexity": 1,
+      "cognitive": 0,
+      "depth": 0,
+      "lines": 9,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "inner",
+      "line": 180,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "handler",
+      "line": 183,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "decisions",
+      "line": 192,
+      "complexity": 14,
+      "cognitive": 13,
+      "depth": 1,
+      "lines": 35,
+      "params": 4,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.willSet",
+      "line": 236,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.didSet",
+      "line": 241,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.init",
+      "line": 248,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.deinit",
+      "line": 252,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 5,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.doubled",
+      "line": 258,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.get",
+      "line": 263,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 0,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.set",
+      "line": 266,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 0,
+      "lines": 3,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.step",
+      "line": 271,
+      "complexity": 2,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 6,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "Counter.reset",
+      "line": 280,
+      "complexity": 3,
+      "cognitive": 2,
+      "depth": 1,
+      "lines": 5,
+      "params": 1,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "elseIfChain",
+      "line": 288,
+      "complexity": 4,
+      "cognitive": 4,
+      "depth": 1,
+      "lines": 11,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "flatDispatch",
+      "line": 301,
+      "complexity": 6,
+      "cognitive": 1,
+      "depth": 1,
+      "lines": 16,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "boolChain",
+      "line": 319,
+      "complexity": 4,
+      "cognitive": 2,
+      "depth": 0,
+      "lines": 3,
+      "params": 4,
+      "bool_ops": 3,
+      "widget_depth": 0
+    },
+    {
+      "function": "ternaryBreak",
+      "line": 324,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 5,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "mixedSequence",
+      "line": 329,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 3,
+      "params": 4,
+      "bool_ops": 3,
+      "widget_depth": 0
+    },
+    {
+      "function": "labeledJump",
+      "line": 334,
+      "complexity": 6,
+      "cognitive": 14,
+      "depth": 3,
+      "lines": 18,
+      "params": 1,
+      "bool_ops": 0,
+      "widget_depth": 0
+    },
+    {
+      "function": "negativeCases",
+      "line": 355,
+      "complexity": 4,
+      "cognitive": 3,
+      "depth": 0,
+      "lines": 14,
+      "params": 3,
+      "bool_ops": 1,
+      "widget_depth": 0
+    },
+    {
+      "function": "cognitiveAtLimit",
+      "line": 373,
+      "complexity": 10,
+      "cognitive": 15,
+      "depth": 4,
+      "lines": 22,
+      "params": 2,
+      "bool_ops": 2,
+      "widget_depth": 0
+    },
+    {
+      "function": "overCognitive",
+      "line": 397,
+      "complexity": 11,
+      "cognitive": 16,
+      "depth": 4,
+      "lines": 25,
+      "params": 2,
+      "bool_ops": 2,
+      "widget_depth": 0
+    }
+  ]
+}
