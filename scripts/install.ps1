@@ -40,6 +40,31 @@ function Fetch-ReleaseFile {
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
 }
 
+function Get-Sha256Hex {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $hash = $sha.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($hash) -replace "-", "").ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Expand-ZipFile {
+    param([string]$ZipPath, [string]$DestDir)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath $DestDir) {
+        Remove-Item -LiteralPath $DestDir -Recurse -Force
+    }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $DestDir)
+}
+
 function Find-Binary {
     param([string]$UnpackDir, [string]$Target, [string]$Name)
     $candidates = @(
@@ -179,13 +204,13 @@ try {
     if ($actualSize -ne [int64]$asset.size) {
         throw "download size mismatch (expected $($asset.size), got $actualSize)"
     }
-    $actualSha = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualSha = Get-Sha256Hex -Path $archivePath
     if ($actualSha -ne ([string]$asset.sha256).ToLowerInvariant()) {
         throw "download SHA-256 mismatch (expected $($asset.sha256), got $actualSha)"
     }
 
     $unpackDir = Join-Path $work "unpacked"
-    Expand-Archive -LiteralPath $archivePath -DestinationPath $unpackDir -Force
+    Expand-ZipFile -ZipPath $archivePath -DestDir $unpackDir
 
     $talantonExe = Find-Binary -UnpackDir $unpackDir -Target $target -Name "talanton.exe"
     $pickcheckExe = Find-Binary -UnpackDir $unpackDir -Target $target -Name "pickcheck.exe"

@@ -134,6 +134,7 @@ impl Staging {
     fn new(dir: &Path) -> Result<Self> {
         let path = dir.join(format!(".talanton-update-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

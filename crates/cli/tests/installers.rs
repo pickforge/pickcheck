@@ -228,14 +228,14 @@ mod windows {
                 "-NoProfile",
                 "-Command",
                 &format!(
-                    "Compress-Archive -Path '{}' -DestinationPath '{}' -CompressionLevel Fastest -Force",
-                    stage.join("*").display(),
+                    "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}')",
+                    stage.display(),
                     archive_path.display()
                 ),
             ])
             .status()
             .unwrap();
-        assert!(zip_status.success(), "Compress-Archive failed");
+        assert!(zip_status.success(), "ZipFile::CreateFromDirectory failed");
 
         let archive_bytes = fs::read(&archive_path).unwrap();
         let expires = SystemTime::now()
