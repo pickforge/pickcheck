@@ -111,7 +111,7 @@ pub(crate) fn measure_function(
         trace,
         origin,
     };
-    walk.visit(node.child_by_field_name("body").unwrap_or(node), 0);
+    walk.visit(node.child_by_field_name("body").unwrap_or(node), None, 0, None);
     walk.score
 }
 
@@ -139,14 +139,20 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn visit(&mut self, node: Node<'_>, level: usize) {
+    fn visit(
+        &mut self,
+        node: Node<'_>,
+        parent: Option<Node<'_>>,
+        level: usize,
+        sequence: Option<&'static str>,
+    ) {
         if node.id() != self.root_id && is_function(self.language, node.kind()) && !self.template {
             return;
         }
         if self.template && node.is_error() {
             return;
         }
-        match self.kind(node) {
+        match self.kind(node, parent) {
             Some(Kind::If) => {
                 self.add(node, 1 + level, "if", Some(level));
                 self.visit_if(node, level);
@@ -157,23 +163,30 @@ impl Walk<'_, '_> {
             }
             Some(Kind::FlatStructural(construct)) => {
                 self.add(node, 1 + level, construct, Some(level));
-                self.visit_children(node, level);
+                self.visit_children(node, level, None);
             }
             Some(Kind::Flat(construct)) => {
                 self.add(node, 1, construct, None);
-                self.visit_children(node, level);
+                self.visit_children(node, level, None);
             }
             Some(Kind::Sequence(operator)) => {
-                if !self.continues_sequence(node, operator) {
+                if sequence != Some(operator) {
                     self.add(self.operator(node), 1, sequence_label(operator), None);
                 }
-                self.visit_children(node, level);
+                self.visit_children(node, level, Some(operator));
             }
             Some(Kind::Assignment(construct)) => {
                 self.add(self.operator(node), 1, construct, None);
-                self.visit_children(node, level);
+                self.visit_children(node, level, None);
             }
-            None => self.visit_children(node, level),
+            None => {
+                let next_sequence = if node.kind() == "parenthesized_expression" {
+                    sequence
+                } else {
+                    None
+                };
+                self.visit_children(node, level, next_sequence);
+            }
         }
     }
 
@@ -187,10 +200,10 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn visit_children(&mut self, node: Node<'_>, level: usize) {
+    fn visit_children(&mut self, node: Node<'_>, level: usize, sequence: Option<&'static str>) {
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.visit(child, level);
+            self.visit(child, Some(node), level, sequence);
         }
     }
 
@@ -210,7 +223,7 @@ impl Walk<'_, '_> {
             };
             seen_body |= field.is_some() && !header;
             named_index += 1;
-            self.visit(child, level + usize::from(!header));
+            self.visit(child, Some(node), level + usize::from(!header), None);
         }
     }
 
@@ -246,13 +259,15 @@ impl Walk<'_, '_> {
                 continue;
             }
             match node.field_name_for_child(index as u32) {
-                Some("consequence") => self.visit(child, level + 1),
-                Some("alternative") if else_charged => self.visit(child, level + 1),
+                Some("consequence") => self.visit(child, Some(node), level + 1, None),
+                Some("alternative") if else_charged => {
+                    self.visit(child, Some(node), level + 1, None);
+                }
                 Some("alternative") => {
                     else_charged = self.language != Language::Python;
                     self.visit_alternative(node, child, level);
                 }
-                _ => self.visit(child, level),
+                _ => self.visit(child, Some(node), level, None),
             }
         }
     }
@@ -272,7 +287,7 @@ impl Walk<'_, '_> {
             }
             "else_clause" if self.language == Language::Python => {
                 self.add(alternative, 1, "else", None);
-                return self.visit_children(alternative, level + 1);
+                return self.visit_children(alternative, level + 1, None);
             }
             _ => {}
         }
@@ -288,28 +303,18 @@ impl Walk<'_, '_> {
             }
             _ => {
                 self.add(position, 1, "else", None);
-                self.visit(alternative, level + 1);
+                self.visit(alternative, Some(owner), level + 1, None);
             }
         }
     }
 
-    fn continues_sequence(&self, node: Node<'_>, operator: &str) -> bool {
-        let mut parent = node.parent();
-        while let Some(item) = parent.filter(|item| item.kind() == "parenthesized_expression") {
-            parent = item.parent();
-        }
-        parent.is_some_and(
-            |item| matches!(self.kind(item), Some(Kind::Sequence(other)) if other == operator),
-        )
-    }
-
-    fn kind(&self, node: Node<'_>) -> Option<Kind> {
+    fn kind(&self, node: Node<'_>, parent: Option<Node<'_>>) -> Option<Kind> {
         let source = self.source;
         match self.language {
             Language::JavaScript | Language::TypeScript | Language::Tsx => js_kind(node, source),
-            Language::Dart => dart_kind(node, source),
+            Language::Dart => dart_kind(node, parent, source),
             Language::Rust => rust_kind(node, source),
-            Language::Python => python_kind(node, source),
+            Language::Python => python_kind(node, parent, source),
             Language::Go => go_kind(node, source),
             Language::Svelte => None,
         }
@@ -406,7 +411,7 @@ fn js_kind(node: Node<'_>, source: &str) -> Option<Kind> {
     }
 }
 
-fn dart_kind(node: Node<'_>, source: &str) -> Option<Kind> {
+fn dart_kind(node: Node<'_>, parent: Option<Node<'_>>, source: &str) -> Option<Kind> {
     match node.kind() {
         "if_statement" | "if_element" => Some(Kind::If),
         "for_statement" | "for_element" => Some(Kind::Structural("for")),
@@ -414,7 +419,7 @@ fn dart_kind(node: Node<'_>, source: &str) -> Option<Kind> {
         "do_statement" => Some(Kind::Structural("do")),
         "switch_statement" | "switch_expression" => Some(Kind::Structural("switch")),
         "conditional_expression" => Some(Kind::Structural("ternary")),
-        "block" if is_dart_handler(node) => Some(Kind::Structural("catch")),
+        "block" if is_dart_handler(node, parent) => Some(Kind::Structural("catch")),
         "break_statement" | "continue_statement" => {
             labeled_jump(node, has_named_child(node, "identifier"))
         }
@@ -445,7 +450,7 @@ fn rust_kind(node: Node<'_>, source: &str) -> Option<Kind> {
     }
 }
 
-fn python_kind(node: Node<'_>, source: &str) -> Option<Kind> {
+fn python_kind(node: Node<'_>, parent: Option<Node<'_>>, source: &str) -> Option<Kind> {
     match node.kind() {
         "if_statement" => Some(Kind::If),
         "for_statement" => Some(Kind::Structural("for")),
@@ -454,11 +459,7 @@ fn python_kind(node: Node<'_>, source: &str) -> Option<Kind> {
         "except_clause" => Some(Kind::Structural("catch")),
         "conditional_expression" => Some(Kind::Structural("ternary")),
         "for_in_clause" => Some(Kind::FlatStructural("comprehension for")),
-        "if_clause"
-            if node
-                .parent()
-                .is_none_or(|parent| parent.kind() != "case_clause") =>
-        {
+        "if_clause" if parent.is_none_or(|parent| parent.kind() != "case_clause") => {
             Some(Kind::FlatStructural("comprehension if"))
         }
         "boolean_operator" => sequence_operator(node, source, &["and", "or"]),
@@ -510,7 +511,7 @@ pub(crate) fn measure_template_unit(
         score: 0,
         trace,
     };
-    template.visit(unit, 0);
+    template.visit(unit, None, 0);
     template.score
 }
 
@@ -534,7 +535,7 @@ impl Template<'_, '_, '_> {
         }
     }
 
-    fn visit(&mut self, node: Node<'_>, level: usize) {
+    fn visit(&mut self, node: Node<'_>, parent: Option<Node<'_>>, level: usize) {
         match node.kind() {
             "script_element" | "style_element" => {}
             "snippet_statement" if node.id() != self.unit_id => {}
@@ -543,19 +544,19 @@ impl Template<'_, '_, '_> {
                 self.add(node, 1 + level, block_label(node.kind()), Some(level));
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
-                    self.visit_block_part(child, level);
+                    self.visit_block_part(child, node, level);
                 }
             }
-            "svelte_raw_text" if scored_raw_text(node) => {
+            "svelte_raw_text" if scored_raw_text(node, parent) => {
                 self.score += self.expression(node, level);
             }
             _ => self.visit_children(node, level),
         }
     }
 
-    fn visit_block_part(&mut self, part: Node<'_>, level: usize) {
+    fn visit_block_part(&mut self, part: Node<'_>, parent: Node<'_>, level: usize) {
         match part.kind() {
-            "if_start" | "each_start" | "await_start" => self.visit(part, level),
+            "if_start" | "each_start" | "await_start" => self.visit(part, Some(parent), level),
             "else_if_block" | "else_block" => {
                 let construct = if part.kind() == "else_if_block" {
                     "{:else if}"
@@ -566,17 +567,17 @@ impl Template<'_, '_, '_> {
                 let mut cursor = part.walk();
                 for child in part.named_children(&mut cursor) {
                     let tag = matches!(child.kind(), "else_if_start" | "else_start");
-                    self.visit(child, level + usize::from(!tag));
+                    self.visit(child, Some(part), level + usize::from(!tag));
                 }
             }
-            _ => self.visit(part, level + 1),
+            _ => self.visit(part, Some(parent), level + 1),
         }
     }
 
     fn visit_children(&mut self, node: Node<'_>, level: usize) {
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            self.visit(child, level);
+            self.visit(child, Some(node), level);
         }
     }
 
@@ -628,7 +629,9 @@ impl Template<'_, '_, '_> {
         };
         walk.visit(
             function.child_by_field_name("body").unwrap_or(function),
+            None,
             level,
+            None,
         );
         walk.score
     }
@@ -644,8 +647,8 @@ fn block_label(kind: &str) -> &'static str {
 
 /// Bindings (`each` parameters, `then` / `catch` values, snippet parameters)
 /// are declarations, not expressions, and are not scored.
-fn scored_raw_text(node: Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
+fn scored_raw_text(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    let Some(parent) = parent else {
         return false;
     };
     match parent.kind() {
